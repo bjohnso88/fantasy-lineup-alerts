@@ -64,7 +64,7 @@ Data sources (all free, no accounts needed): Sleeper's public API for your leagu
 Click the green **Code** button on GitHub, then **Download ZIP**, and unzip it. Or, if you use git:
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/fantasy-lineup-alerts.git
+git clone https://github.com/bjohnso88/fantasy-lineup-alerts.git
 ```
 
 Open the **Terminal** app (on Mac: press Cmd+Space and type Terminal). Then go into the folder. You can type `cd ` and drag the folder into the Terminal window:
