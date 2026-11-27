@@ -2,6 +2,10 @@
 
 A small, free Cloudflare Worker that texts your fantasy football league when someone is starting a player who won't play.
 
+![Group text alerts from the bot, and the iPhone Shortcut that sends them](docs/images/hero.png)
+
+<sub>Mockup. Names and players are made up.</sub>
+
 It checks every starter before each NFL kickoff window and flags anyone who is:
 
 - **Out**, **Doubtful**, on **IR** (also PUP and suspended)
@@ -259,6 +263,8 @@ src/nfl.js            ESPN schedule, byes, game-day inactives
 src/players.js        cached player lookups within the request budget
 src/providers/        fantasy platforms (sleeper.js, espn.js stub)
 ```
+
+The README mockup lives in `docs/mockups/` (plain HTML/CSS). Edit it, then run `npm run mockups` to re-render `docs/images/hero.png` with headless Chrome.
 
 KV keys: `config` (your settings), `players` (cached starter info), and `day:YYYY-MM-DD` (what was built, delivered, and sent that day, plus the all-clear flag; expires after 4 days).
 

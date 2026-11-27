@@ -11,7 +11,8 @@
     "deploy": "wrangler deploy",
     "config:push": "node scripts/push-config.mjs",
     "secret:key": "wrangler secret put ALERTS_KEY",
-    "logs": "wrangler tail"
+    "logs": "wrangler tail",
+    "mockups": "bash scripts/render-mockups.sh"
   },
   "engines": {
     "node": ">=20"
