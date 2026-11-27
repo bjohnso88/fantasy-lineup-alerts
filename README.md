@@ -1,0 +1,283 @@
+# fantasy-lineup-alerts
+
+A small, free Cloudflare Worker that texts your fantasy football league when someone is starting a player who won't play.
+
+It checks every starter before each NFL kickoff window and flags anyone who is:
+
+- **Out**, **Doubtful**, on **IR** (also PUP and suspended)
+- **Inactive** on game day (from the official inactives list, about 90 minutes before kickoff)
+- On a **bye**, not on an NFL team, or an **empty** lineup spot
+
+It only sends alerts. It never changes lineups and doesn't make rulings.
+
+An iPhone Shortcut fetches the message from your Worker 75 minutes before kickoff and sends it to your league's group text. A message looks like this:
+
+```
+🤖 Automated alert:
+Heads up for the 12:00 games:
+Mike: Ja'Marr Chase is out
+Sara: Puka Nacua is on bye
+```
+
+or, for the first games of the day when everything is fine:
+
+```
+🤖 Automated alert:
+All lineups look clean for the 12:00 games ✅ If I spot anything before the later games, I'll reach out.
+```
+
+**Supported platforms:** Sleeper. The code is set up so ESPN can be added later (see [Adding ESPN](#adding-espn)).
+
+---
+
+## How it works
+
+- Games that kick off at the same time form a **window** (for example, Sunday 12:00, 3:05, 3:25, and the night game).
+- Every 15 minutes, a Cloudflare cron job checks whether a window is about 85 minutes away. If so, it builds the message, checking only the starters who play in that window.
+- **First window of each game day** (that has any league starters): you get the problem list, or the all-clear if everything is clean.
+- **Later windows**: you only get a message if there's a new problem. Windows with no league starters are skipped.
+- Each problem is sent once per day, so the same issue won't be repeated.
+- Your phone calls `GET /alerts?key=...` at T-75. It gets `{"message": "..."}`, and the message is marked as delivered. If nothing is due, it gets `{"message": ""}` and the Shortcut doesn't send anything.
+
+Data sources (all free, no accounts needed): Sleeper's public API for your league and player injury designations, and ESPN's public NFL endpoints for the schedule, byes, and game-day inactives. ESPN's endpoints are unofficial, so they could change.
+
+---
+
+## What you need
+
+- A free [Cloudflare account](https://dash.cloudflare.com/sign-up)
+- A computer with [Node.js](https://nodejs.org) 20 or newer (download the "LTS" installer)
+- Your Sleeper league ID
+- An iPhone with the Shortcuts app, in your league's group text
+
+## Step 1: Find your Sleeper league ID
+
+1. Open [sleeper.com](https://sleeper.com) in a web browser and sign in.
+2. Click your league.
+3. Look at the address bar. It looks like `https://sleeper.com/leagues/1180000000000000000/team`.
+4. The long number is your league ID.
+
+(In the Sleeper app, you can also go to the league, tap the settings gear, then General, and scroll to find the League ID.)
+
+## Step 2: Download the code
+
+Click the green **Code** button on GitHub, then **Download ZIP**, and unzip it. Or, if you use git:
+
+```bash
+git clone https://github.com/YOUR-USERNAME/fantasy-lineup-alerts.git
+```
+
+Open the **Terminal** app (on Mac: press Cmd+Space and type Terminal). Then go into the folder. You can type `cd ` and drag the folder into the Terminal window:
+
+```bash
+cd fantasy-lineup-alerts
+```
+
+Install the tools:
+
+```bash
+npm install
+```
+
+## Step 3: Fill in your league settings
+
+Make your own copy of the example config:
+
+```bash
+cp config.example.json config.json
+```
+
+Open `config.json` in any text editor and fill it in:
+
+| Setting | What it is |
+| --- | --- |
+| `platform` | `"sleeper"` |
+| `leagueId` | Your league ID from Step 1 |
+| `owners` | Maps each person's Sleeper username (or team name) to the first name used in texts. Example: `"mikeyfootball": "Mike"`. If you leave someone out, their Sleeper name is used. Capitalization doesn't matter. |
+| `timezone` | Your timezone, like `America/Chicago`, `America/New_York`, `America/Denver`, or `America/Los_Angeles` |
+| `messagePrefix` | The first line of every message. Default: `🤖 Automated alert:` |
+| `problemIntro` | The line above the problem list. `{time}` becomes the kickoff time. |
+| `allClearMessage` | The all-clear text. `{time}` becomes the kickoff time. |
+| `showAmPm` | `true` shows "12:00 PM" in messages instead of "12:00" |
+| `flagStatuses` | Which injury designations count as a problem. Add `"Questionable"` if you want those too. |
+| `buildLeadMinutes` / `fetchLeadMinutes` | When the message is built (85) and when your phone fetches it (75), in minutes before kickoff |
+| `maxSubrequests` | Leave at 45 on Cloudflare's free plan |
+
+`config.json` is never uploaded to GitHub (it's in `.gitignore`). It's stored privately in your Cloudflare account.
+
+## Step 4: Deploy to Cloudflare
+
+Log in to Cloudflare (a browser window opens; click **Allow**):
+
+```bash
+npx wrangler login
+```
+
+Deploy the Worker. The first time, this also creates the storage it needs:
+
+```bash
+npx wrangler deploy
+```
+
+It prints your Worker's address, something like `https://fantasy-lineup-alerts.yourname.workers.dev`. Save it.
+
+Upload your league settings:
+
+```bash
+npm run config:push
+```
+
+Pick a secret key. This is the password your phone uses to fetch alerts. Make it long and random. This command makes one for you:
+
+```bash
+openssl rand -hex 16
+```
+
+Save it to Cloudflare (paste the key when asked):
+
+```bash
+npx wrangler secret put ALERTS_KEY
+```
+
+If you change `config.json` later, run `npm run config:push` again. You don't need to redeploy.
+
+## Step 5: Check that it works
+
+Open these in your browser, using your Worker address and key:
+
+- **This week's windows and phone times:** `https://YOUR-WORKER.workers.dev/schedule?key=YOUR_KEY`
+- **Preview the next message** (doesn't mark anything as sent): `https://YOUR-WORKER.workers.dev/preview?key=YOUR_KEY`
+
+The first time, the Worker still has to look up your league's starters. It looks up about 40 per run, so give it 15 to 30 minutes (or reload `/preview` a few times) before the starter counts are complete.
+
+To watch it run live: `npx wrangler tail`
+
+---
+
+## Step 6: Set up the iPhone Shortcut
+
+One person in the league sets this up on their iPhone. It runs automatically and sends from their number to the group.
+
+### Create the automation
+
+1. Open the **Shortcuts** app and tap **Automation** at the bottom.
+2. Tap **+** (or **New Automation**).
+3. Choose **Time of Day**.
+4. Set the time (see [suggested times](#suggested-automation-times) below), choose **Weekly**, and pick the day (for example, Sunday).
+5. Choose **Run Immediately**. Turn **Notify When Run** off if you don't want a notification.
+6. Tap **Next**, then **New Blank Automation**.
+
+### Add the actions
+
+7. Tap **Add Action**, search for **Get Contents of URL**, and add it.
+   - Tap the URL and enter: `https://YOUR-WORKER.workers.dev/alerts?key=YOUR_KEY`
+   - Leave the method as **GET**.
+8. Search for **Get Dictionary Value** and add it.
+   - Set it to: Get **Value** for **message** in **Contents of URL**.
+9. Search for **If** and add it.
+   - Set it to: If **Dictionary Value** **has any value**.
+10. Search for **Send Message** and drag it **between "If" and "Otherwise"** (or "End If").
+    - Tap **Message** and choose **Dictionary Value**.
+    - Tap **Recipients** and add everyone in your league group text. Using the same people as the existing group sends to that thread.
+11. You can delete the empty **Otherwise** section.
+12. Tap **Done**.
+
+The finished automation looks like this:
+
+```
+Get contents of https://YOUR-WORKER.workers.dev/alerts?key=YOUR_KEY
+Get Value for "message" in Contents of URL
+If Dictionary Value has any value
+    Send "Dictionary Value" to Mike, Sara, ...
+End If
+```
+
+Repeat for each time below. A fast way to do that: build one automation, then make the others the same way with a different time and day.
+
+Tip: tap the play button in the shortcut editor to test it. If nothing is due, nothing is sent.
+
+### Suggested automation times
+
+These are 75 minutes before the usual kickoff times. Check `/schedule` each week for the exact times, especially for Saturday games, holidays, and international games.
+
+| Game | Kickoff (Central) | Automation time (Central) | Eastern | Pacific |
+| --- | --- | --- | --- | --- |
+| Thursday night | 7:15 PM | **6:00 PM** Thu | 7:00 PM | 4:00 PM |
+| Sunday early | 12:00 PM | **10:45 AM** Sun | 11:45 AM | 8:45 AM |
+| Sunday late | 3:05 PM | **1:50 PM** Sun | 2:50 PM | 11:50 AM |
+| Sunday late | 3:25 PM | **2:10 PM** Sun | 3:10 PM | 12:10 PM |
+| Sunday night | 7:20 PM | **6:05 PM** Sun | 7:05 PM | 4:05 PM |
+| Monday night | 7:15 PM | **6:00 PM** Mon | 7:00 PM | 4:00 PM |
+| International (London) | 8:30 AM | **7:15 AM** Sun | 8:15 AM | 5:15 AM |
+
+Extra automations don't hurt: if nothing is due, the reply is empty and no text goes out. Your phone needs to be on and connected at those times.
+
+---
+
+## Privacy and security
+
+- Your league ID and owner names are stored in your Cloudflare KV storage. Your key is a Cloudflare secret. None of them are in the code.
+- `config.json` and `.dev.vars` are git-ignored, so they can't be committed by accident.
+- Anyone with your key can fetch (and "use up") your alerts. Don't share the URL. To change the key, run `npx wrangler secret put ALERTS_KEY` again and update the Shortcut.
+
+## Cost and limits
+
+This fits in Cloudflare's **free plan**. Each run stays under 50 outside requests by looking up a few players at a time and caching them. If a run ever fails with a CPU or request-limit error, the $5/month Workers Paid plan removes those limits. You can then raise `maxSubrequests` (for example to 200).
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `{"error": "bad key"}` | The key in the URL doesn't match `ALERTS_KEY`. |
+| `No league config found` | Run `npm run config:push`. |
+| `Sleeper league ... not found` | Check `leagueId` in `config.json`, then push it again. |
+| Someone shows up by their Sleeper name | Add their Sleeper username to `owners`. |
+| The Shortcut asks before sending | Edit the automation and make sure **Run Immediately** is selected. |
+| Need to see what happened | Run `npx wrangler tail`, or open the Worker in the Cloudflare dashboard and check Logs. |
+
+---
+
+## For developers
+
+```bash
+npm test               # unit tests (node:test, no dependencies)
+npx wrangler dev --test-scheduled   # local run; trigger cron at /__scheduled
+```
+
+For local development, put `ALERTS_KEY=something` in `.dev.vars` (git-ignored).
+
+Layout:
+
+```
+src/index.js          HTTP routes + cron handler
+src/engine.js         tick (cron), deliver (/alerts), schedule, preview
+src/alerts.js         pure logic: find problems, de-dupe, compose messages
+src/windows.js        group games into kickoff windows
+src/nfl.js            ESPN schedule, byes, game-day inactives
+src/players.js        cached player lookups within the request budget
+src/providers/        fantasy platforms (sleeper.js, espn.js stub)
+```
+
+KV keys: `config` (your settings), `players` (cached starter info), and `day:YYYY-MM-DD` (what was built, delivered, and sent that day, plus the all-clear flag; expires after 4 days).
+
+`/schedule` and `/preview` accept `&at=2026-12-06T16:30:00Z` to pretend it's a different time.
+
+### Adding ESPN
+
+`src/providers/espn.js` is a stub showing where ESPN plugs in. A provider needs two functions:
+
+- `getTeams(config, http, env)` returns `[{ ownerId, ownerName, starters: [{ playerId, slot }] }]`
+- `getPlayer(id, http)` returns `{ id, name, team, position, designation, espnId }`
+
+Private ESPN leagues need the `espn_s2` and `SWID` cookies. Store them as secrets, never in `config.json`:
+
+```bash
+npx wrangler secret put ESPN_S2
+npx wrangler secret put ESPN_SWID
+```
+
+Pull requests are welcome.
+
+## License
+
+[MIT](LICENSE)

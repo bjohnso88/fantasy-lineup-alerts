@@ -1,0 +1,20 @@
+{
+  "platform": "sleeper",
+  "leagueId": "PUT_YOUR_LEAGUE_ID_HERE",
+
+  "owners": {
+    "sleeper_username_1": "Mike",
+    "sleeper_username_2": "Sara"
+  },
+
+  "timezone": "America/Chicago",
+  "messagePrefix": "🤖 Automated alert:",
+  "problemIntro": "Heads up for the {time} games:",
+  "allClearMessage": "All lineups look clean for the {time} games ✅ If I spot anything before the later games, I'll reach out.",
+  "showAmPm": false,
+
+  "buildLeadMinutes": 85,
+  "fetchLeadMinutes": 75,
+  "flagStatuses": ["Out", "Doubtful", "IR", "PUP", "Sus"],
+  "maxSubrequests": 45
+}

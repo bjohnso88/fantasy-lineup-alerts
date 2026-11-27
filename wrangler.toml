@@ -1,0 +1,19 @@
+# Cloudflare Worker settings. Nothing personal lives here:
+# your league ID and owner names go in KV (see config.example.json),
+# and your API key goes in a wrangler secret (ALERTS_KEY).
+name = "fantasy-lineup-alerts"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Runs every 15 minutes. The worker does nothing on days without NFL games,
+# except quietly refreshing its cached player info.
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Key-value storage for your league config, cached players, and de-duping.
+# Leave "id" out: `wrangler deploy` creates the namespace for you the first time.
+[[kv_namespaces]]
+binding = "ALERTS_KV"
+
+[observability]
+enabled = true

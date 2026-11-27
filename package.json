@@ -1,0 +1,22 @@
+{
+  "name": "fantasy-lineup-alerts",
+  "version": "0.1.0",
+  "description": "Cloudflare Worker that alerts a fantasy football league about bad starters (Out, Doubtful, IR, inactive, bye).",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/",
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "config:push": "node scripts/push-config.mjs",
+    "secret:key": "wrangler secret put ALERTS_KEY",
+    "logs": "wrangler tail"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "wrangler": "^4.168.0"
+  }
+}
