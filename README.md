@@ -37,6 +37,8 @@ All lineups look clean for the 12:00 games ✅ If I spot anything before the lat
 - **First window of each game day** (that has any league starters): you get the problem list, or the all-clear if everything is clean.
 - **Later windows**: you only get a message if there's a new problem. Windows with no league starters are skipped.
 - Each problem is sent once per day, so the same issue won't be repeated.
+- **Fantasy playoffs:** only teams still playing for the title get checked. Teams that are eliminated, or only playing for 3rd or 5th place, are left out.
+- **Season over:** alerts stop on their own once your league's championship is done, when the NFL regular season ends, or before your draft. `/schedule` shows `"paused"` with the reason.
 - Your phone calls `GET /alerts?key=...` at T-75. It gets `{"message": "..."}`, and the message is marked as delivered. If nothing is due, it gets `{"message": ""}` and the Shortcut doesn't send anything.
 
 Data sources (all free, no accounts needed): Sleeper's public API for your league and player injury designations, and ESPN's public NFL endpoints for the schedule, byes, and game-day inactives. ESPN's endpoints are unofficial, so they could change.

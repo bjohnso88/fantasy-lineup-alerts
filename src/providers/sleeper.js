@@ -53,19 +53,100 @@ export function buildTeams({ league, rosters, users, owners }) {
     }));
 }
 
+// ---------- season phase and playoffs ----------
+
+// Which bracket round a fantasy week belongs to, given Sleeper's playoff_round_type:
+// 0 = one week per round, 1 = two-week championship, 2 = two weeks per round.
+export function playoffRound(week, start, roundType, rounds) {
+  const n = week - start;
+  if (n < 0) return null;
+  if (roundType === 2) return Math.floor(n / 2) + 1;
+  if (roundType === 1) return Math.min(n + 1, rounds);
+  return n + 1;
+}
+
+function playoffWeeks(roundType, rounds) {
+  if (roundType === 2) return rounds * 2;
+  if (roundType === 1) return rounds + 1;
+  return rounds;
+}
+
+/**
+ * Where the league is in its season.
+ * @returns {{phase:'regular'|'playoffs'|'over', round?:number, reason?:string}}
+ */
+export function seasonPhase(league, state, bracket) {
+  if (!league || league.status === 'complete') return { phase: 'over', reason: 'Your league season is complete.' };
+  if (league.status === 'pre_draft' || league.status === 'drafting') {
+    return { phase: 'over', reason: "Your league hasn't drafted yet." };
+  }
+  if (state?.season_type && state.season_type !== 'regular') {
+    return { phase: 'over', reason: `The NFL is in its ${state.season_type} season.` };
+  }
+  if (state?.season && league.season && String(state.season) !== String(league.season)) {
+    return { phase: 'over', reason: `This league is from the ${league.season} season.` };
+  }
+  const week = Number(state?.week);
+  const start = Number(league.settings?.playoff_week_start);
+  if (!start || !week || week < start) return { phase: 'regular' };
+  const roundType = Number(league.settings?.playoff_round_type) || 0;
+  const rounds = Math.max(0, ...(bracket || []).map((m) => m.r || 0));
+  if (!rounds) return { phase: 'regular' };
+  if (week >= start + playoffWeeks(roundType, rounds)) {
+    return { phase: 'over', reason: 'Your fantasy playoffs are finished.' };
+  }
+  return { phase: 'playoffs', round: playoffRound(week, start, roundType, rounds) };
+}
+
+/**
+ * Roster IDs still playing for the title in this round. Placement games
+ * (3rd, 5th place) don't count. If an earlier round isn't decided yet,
+ * everyone who could still be in this round is included.
+ */
+export function aliveRosterIds(bracket, round) {
+  const byM = new Map((bracket || []).map((m) => [m.m, m]));
+  const resolve = (team, from, seen = new Set()) => {
+    if (team != null) return [team];
+    if (!from) return [];
+    const src = byM.get(from.w ?? from.l);
+    if (!src || seen.has(src.m)) return [];
+    seen.add(src.m);
+    const decided = from.w != null ? src.w : src.l;
+    if (decided != null) return [decided];
+    return [...resolve(src.t1, src.t1_from, seen), ...resolve(src.t2, src.t2_from, seen)];
+  };
+  const alive = new Set();
+  for (const m of bracket || []) {
+    if (m.r !== round || (m.p && m.p !== 1)) continue;
+    resolve(m.t1, m.t1_from).forEach((t) => alive.add(t));
+    resolve(m.t2, m.t2_from).forEach((t) => alive.add(t));
+  }
+  return alive;
+}
+
 export const sleeper = {
   name: 'sleeper',
 
-  // Returns [{ownerId, ownerName, starters:[{playerId|null, slot}]}]
+  // Returns {active, reason, teams:[{ownerId, ownerName, starters:[{playerId|null, slot}]}]}
   async getTeams(config, http) {
     const id = encodeURIComponent(config.leagueId);
-    const [league, rosters, users] = await Promise.all([
+    const [league, rosters, users, state, bracket] = await Promise.all([
       http.json(`${API}/league/${id}`),
       http.json(`${API}/league/${id}/rosters`),
       http.json(`${API}/league/${id}/users`),
+      http.json(`${API}/state/nfl`),
+      http.json(`${API}/league/${id}/winners_bracket`),
     ]);
     if (!league) throw new Error(`Sleeper league ${config.leagueId} not found. Double-check the league ID.`);
-    return buildTeams({ league, rosters, users, owners: config.owners });
+    const phase = seasonPhase(league, state, bracket);
+    if (phase.phase === 'over') return { active: false, reason: phase.reason, teams: [] };
+    let live = rosters || [];
+    if (phase.phase === 'playoffs') {
+      const alive = aliveRosterIds(bracket, phase.round);
+      live = live.filter((r) => alive.has(r.roster_id));
+      if (!live.length) return { active: false, reason: 'No teams left in your fantasy playoffs.', teams: [] };
+    }
+    return { active: true, phase: phase.phase, teams: buildTeams({ league, rosters: live, users, owners: config.owners }) };
   },
 
   // Returns a normalized player, or null.

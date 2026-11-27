@@ -39,7 +39,14 @@ async function prepare(env, now, fetchFn) {
   const http = makeHttp(fetchFn, config.maxSubrequests);
   const week = await fetchWeek(http);
   const windows = buildWindows(week.games, config.timezone);
-  const teams = await provider.getTeams(config, http, env);
+  const league = await provider.getTeams(config, http, env);
+  // Quiet outside the NFL regular season (ESPN season type 2) and when the
+  // fantasy season is over. During fantasy playoffs, only alive teams come back.
+  let paused = league.active ? null : league.reason;
+  if (!paused && week.seasonType != null && Number(week.seasonType) !== 2) {
+    paused = 'The NFL regular season is over.';
+  }
+  const teams = paused ? [] : league.teams;
   const starterIds = [...new Set(teams.flatMap((t) => t.starters.map((s) => s.playerId).filter(Boolean)))];
   const cache = (await env.ALERTS_KV.get('players', 'json')) || {};
   return {
@@ -49,6 +56,7 @@ async function prepare(env, now, fetchFn) {
     provider,
     http,
     week,
+    paused,
     windows,
     teams,
     starterIds,
@@ -138,6 +146,7 @@ async function evaluateWindow(ctx, w, day) {
 
 export async function tick(env, now = new Date(), fetchFn = fetch) {
   const ctx = await prepare(env, now, fetchFn);
+  if (ctx.paused) return { week: ctx.week.week, paused: ctx.paused, subrequests: ctx.http.used, built: [] };
   const due = dueWindowsOf(ctx);
   const refreshed = await refresh(ctx, due);
   const built = [];
@@ -203,6 +212,7 @@ export async function schedule(env, now = new Date(), fetchFn = fetch) {
   return {
     week: ctx.week.week,
     timezone: tz,
+    paused: ctx.paused || undefined,
     note:
       known < ctx.starterIds.length
         ? `Still looking up ${ctx.starterIds.length - known} of ${ctx.starterIds.length} starters; starter counts may be low for a few runs.`
@@ -226,6 +236,7 @@ export async function schedule(env, now = new Date(), fetchFn = fetch) {
 
 export async function preview(env, now = new Date(), fetchFn = fetch) {
   const ctx = await prepare(env, now, fetchFn);
+  if (ctx.paused) return { message: '', note: `Alerts are paused: ${ctx.paused}` };
   await refresh(ctx, dueWindowsOf(ctx));
   const starterTeams = starterTeamsFrom(ctx);
   const w = ctx.windows.find((x) => x.kickoff > now && windowHasStarters(x, starterTeams));

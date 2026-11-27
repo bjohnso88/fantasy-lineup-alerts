@@ -11,7 +11,8 @@
 // and playerPoolEntry.player with fullName, proTeamId, and injuryStatus, so getPlayer
 // can be served from the same response instead of extra requests.
 //
-// To build it: implement getTeams() and getPlayer() with the same return shapes
+// To build it: implement getTeams() (returning {active, reason, teams}) and getPlayer()
+// with the same return shapes
 // as providers/sleeper.js, then remove the error below.
 
 export function espnCookieHeader(env) {

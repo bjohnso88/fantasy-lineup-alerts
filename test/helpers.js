@@ -74,15 +74,27 @@ export function rosters(starters = {}) {
 }
 
 // inactives: { espnTeamId: [espnAthleteId, ...] }
-export function fakeFetch({ playerData = players(), rosterData = rosters(), inactives = {} } = {}) {
+export const STATE = { week: 13, season_type: 'regular', season: '2026' };
+
+export function fakeFetch({
+  playerData = players(),
+  rosterData = rosters(),
+  inactives = {},
+  league = LEAGUE,
+  state = STATE,
+  bracket = null,
+  scoreboard = SCOREBOARD,
+} = {}) {
   const calls = [];
   const fn = async (url) => {
     calls.push(url);
     const ok = (body) => new Response(JSON.stringify(body), { status: 200 });
-    if (url.includes('/scoreboard')) return ok(SCOREBOARD);
+    if (url.includes('/scoreboard')) return ok(scoreboard);
+    if (url.endsWith('/state/nfl')) return ok(state);
+    if (url.endsWith('/winners_bracket')) return ok(bracket);
     if (url.endsWith('/rosters')) return ok(rosterData);
     if (url.endsWith('/users')) return ok(USERS);
-    if (/\/v1\/league\/[^/]+$/.test(url)) return ok(LEAGUE);
+    if (/\/v1\/league\/[^/]+$/.test(url)) return ok(league);
     const pm = url.match(/players\/nfl\/([^/?]+)$/);
     if (pm) return playerData[pm[1]] ? ok(playerData[pm[1]]) : new Response('null', { status: 200 });
     const rm = url.match(/competitors\/(\d+)\/roster$/);
