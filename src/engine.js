@@ -128,7 +128,7 @@ async function evaluateWindow(ctx, w, day) {
   const inactiveInfo =
     mins <= INACTIVES_MINUTES
       ? await fetchInactives(ctx.http, w.games)
-      : { inactive: new Set(), rostersPosted: 0, rostersChecked: 0 };
+      : { inactive: new Set(), rostersPosted: 0, rostersChecked: 0, rostersFailed: 0 };
   const problems = findProblems({
     window: w,
     teams: ctx.teams,
@@ -151,7 +151,11 @@ async function evaluateWindow(ctx, w, day) {
     ...decision,
     isFirstOfDay,
     problems,
-    inactives: { rostersPosted: inactiveInfo.rostersPosted, rostersChecked: inactiveInfo.rostersChecked },
+    inactives: {
+      rostersPosted: inactiveInfo.rostersPosted,
+      rostersChecked: inactiveInfo.rostersChecked,
+      rostersFailed: inactiveInfo.rostersFailed || 0,
+    },
   };
 }
 
@@ -167,6 +171,7 @@ async function buildAndStore(ctx, w, day, builtBy) {
     builtAt: ctx.now.toISOString(),
     builtBy,
     skipped: r.skipped || null,
+    inactives: r.inactives || null,
   };
   await updateDay(ctx.env.ALERTS_KV, w.localDate, (d) => {
     if (d.delivered.includes(w.id)) return;
@@ -276,6 +281,12 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
 
 // ---------- GET /alerts/status ----------
 
+function inactivesSummary(i) {
+  if (!i.rostersChecked) return 'not checked yet (more than 2 hours before kickoff)';
+  const base = `${i.rostersPosted} of ${i.rostersChecked} game rosters posted`;
+  return i.rostersFailed ? `${base}; ${i.rostersFailed} lookups FAILED, inactive starters may be missed` : base;
+}
+
 export async function status(env, now = new Date(), fetchFn = fetch) {
   const config = await loadConfig(env);
   const tz = config.timezone;
@@ -311,6 +322,7 @@ export async function status(env, now = new Date(), fetchFn = fetch) {
         builtBy: b?.builtBy || null,
         message: b ? b.message : null,
         skipped: b?.skipped || undefined,
+        inactives: b?.inactives ? inactivesSummary(b.inactives) : undefined,
         delivered: deliveredAt ? clock(deliveredAt) : day.delivered.includes(id) ? 'yes (time not recorded)' : null,
       };
     }),

@@ -70,6 +70,7 @@ export async function fetchInactives(http, games) {
   }
   const inactive = new Set();
   let posted = 0;
+  let failed = 0;
   await mapLimit(jobs, 6, async (url) => {
     try {
       const ids = parseGameRoster(await http.json(url));
@@ -78,8 +79,10 @@ export async function fetchInactives(http, games) {
         ids.forEach((id) => inactive.add(id));
       }
     } catch (err) {
+      failed++;
       console.warn('inactives fetch failed', url, String(err));
     }
   });
-  return { inactive, rostersPosted: posted, rostersChecked: jobs.length };
+  if (failed) console.error(`inactives: ${failed} of ${jobs.length} lookups failed; inactive starters may be missed`);
+  return { inactive, rostersPosted: posted, rostersChecked: jobs.length, rostersFailed: failed };
 }

@@ -216,3 +216,24 @@ test('a message stored in the old `pending` format is still delivered after an u
   assert.equal(day(env).pending, undefined);
   assert.deepEqual(day(env).sent, ['k']);
 });
+
+test('failed inactives lookups are recorded and flagged in status', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const base = fakeFetch();
+  const fetchFn = async (url, init) => (/competitors\/\d+\/roster$/.test(url) ? new Response('Forbidden', { status: 403 }) : base(url, init));
+  const errors = [];
+  const orig = console.error;
+  const origWarn = console.warn;
+  console.error = (...a) => errors.push(a.join(' '));
+  console.warn = () => {};
+  try {
+    await tick(env, at('2026-12-06T16:30Z'), fetchFn);
+  } finally {
+    console.error = orig;
+    console.warn = origWarn;
+  }
+  assert.ok(errors.some((e) => /inactives: 4 of 4 lookups failed/.test(e)), errors.join('\n'));
+  assert.equal(day(env).built[NOON].inactives.rostersFailed, 4);
+  const s = await status(env, at('2026-12-06T16:31Z'), base);
+  assert.match(s.windows[0].inactives, /4 lookups FAILED/);
+});
