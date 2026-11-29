@@ -10,7 +10,7 @@ sources:
   - code: src/nfl.js
   - code: wrangler.toml
   - code: test/engine.test.js
-verified_at: e4dce29
+verified_at: b99c873
 ---
 
 # Alert delivery
