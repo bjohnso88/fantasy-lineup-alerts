@@ -1,0 +1,84 @@
+---
+title: Alert delivery (cron build, /alerts, peek, status)
+type: subsystem
+created: 2026-11-29
+updated: 2026-11-29
+sources:
+  - code: src/engine.js
+  - code: src/index.js
+  - code: src/config.js
+  - code: wrangler.toml
+  - code: test/engine.test.js
+verified_at: 762cf8b
+---
+
+# Alert delivery
+
+How a kickoff window's message gets from "built" to "texted by the iPhone Shortcut".
+
+## Flow
+
+1. **Cron build.** The cron (`wrangler.toml:11`, every 15 min) calls `tick`
+   (`src/engine.js:185`). A window is due from T-99 (that is `buildLeadMinutes + 14`) until kickoff
+   (`src/engine.js:118`), so the first tick at or after T-99 builds it, roughly T-85.
+   Each due, undelivered window is evaluated and stored by `buildAndStore`
+   (`src/engine.js:160`) under `day.built[windowId]` with `builtBy: 'cron'`. Later ticks
+   keep rebuilding it until it is delivered.
+2. **Phone fetch.** The Shortcut calls `GET /alerts` at T-75 (`fetchLeadMinutes`,
+   `src/config.js:15`). `deliver` (`src/engine.js:217`):
+   - A window is **current** from T-120 until kickoff (`CURRENT_WINDOW_MINUTES`,
+     `src/engine.js:17`; `isCurrent`, `src/engine.js:178`).
+   - If a current window has a stored, undelivered, non-empty build, that is returned
+     with **no network calls**.
+   - Otherwise it runs the cron's logic (`prepare` + `refresh` + `buildAndStore` with
+     `builtBy: 'alerts'`) for current windows that have no build yet, then returns the
+     result.
+   - Unless `peek`, it marks the window delivered: `delivered[]`, `deliveredAt[id]`,
+     adds the problem keys to `sent[]` and sets `allClearSent` if it was the all-clear.
+3. **Peek / status.** `?peek=1` (`isPeek`, `src/index.js:35`) runs the same path but skips
+   marking it delivered. `/alerts/status` (`status`, `src/engine.js:279`) lists today's
+   windows with built time and source, message text and delivered time. It needs one
+   ESPN call for the schedule, and if that fails it falls back to what is stored.
+
+## Storage
+
+One KV record per local game day, `day:YYYY-MM-DD` (`readDay`/`updateDay`,
+`src/engine.js:29`, `src/engine.js:40`), 4-day TTL. Built messages are **kept after
+delivery** so status can show them.
+
+> ⚠️ Records written before Nov 29, 2026 keep undelivered builds in `pending` instead of
+> `built`. `readDay` migrates them on read (`src/engine.js:32`). Leave that block in until
+> no such records can exist (4-day TTL), or a deploy on a game day loses that day's
+> pending message.
+
+> ⚠️ `buildAndStore` must not write a build for a window that is already delivered
+> (`src/engine.js:172`). Without that guard a cron tick that finishes just after the
+> phone's fetch puts the window back, and status shows a message that never went out.
+
+> ⚠️ Don't add a full rebuild (`tick`) back into `deliver`. The old code did that, so a fetch
+> and the cron built the same window at once, which is the race that sent the phone
+> an empty message. The stored-build path is deliberately network-free.
+
+> ⚠️ KV is eventually consistent across Cloudflare locations (up to about 60 s). The cron and
+> the phone can land in different locations, so a read-modify-write overlap in that
+> minute is still possible. The `/alerts` log line records `colo` so this can be spotted.
+
+## HTTP contract
+
+> ⚠️ `/alerts` must always answer 200 with a `message` string, empty on any error
+> (`alerts`, `src/index.js:43`). The Shortcut texts whatever is in `message`, so an
+> error page or a non-200 response would be sent to the group chat or break the automation.
+
+> ⚠️ The key check uses the constant-time `safeEqual` (`src/index.js:20`,
+> `src/index.js:83`). Don't replace it with `===`.
+
+Every `/alerts` request logs one JSON line, `"event":"alerts"` (`src/index.js:55`), with
+time, peek, window, source, message, colo and duration. Watch them with
+`npx wrangler tail --format pretty --search '"event":"alerts"'`. Older lines are in the
+dashboard's Logs tab, since observability is persisted.
+
+## Tests
+
+`test/engine.test.js` covers the on-demand build, the T-120/T-121/T-1/kickoff edges, a
+stored build served while the upstream is down, peek, status, the request log and the
+`pending` migration. Run `npm test`.
