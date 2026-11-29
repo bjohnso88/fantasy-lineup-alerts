@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deliver, tick, schedule } from '../src/engine.js';
+import { deliver, tick, schedule, status } from '../src/engine.js';
 import worker from '../src/index.js';
 import { fakeKV, fakeFetch, CONFIG, players } from './helpers.js';
 
@@ -12,19 +12,19 @@ test('a full Sunday: problems first, quiet middle window, late inactive', async 
   const fetchFn = fakeFetch({ inactives: { 23: [999] } });
 
   // 12:00 CT window, phone fetches at T-75 (16:45Z).
-  const m1 = await deliver(env, at('2026-12-06T16:45Z'), fetchFn);
+  const m1 = (await deliver(env, at('2026-12-06T16:45Z'), fetchFn)).message;
   assert.equal(
     m1,
     ['🤖 Automated alert:', 'Heads up for the 12:00 games:', 'Bo: Cal Wideout is out', 'Bo: Ivy Colt is on bye'].join('\n'),
   );
   // Fetching again gives nothing.
-  assert.equal(await deliver(env, at('2026-12-06T16:50Z'), fetchFn), '');
+  assert.equal((await deliver(env, at('2026-12-06T16:50Z'), fetchFn)).message, '');
 
   // 3:25 CT window: nothing new, so no message (no all-clear for later windows).
-  assert.equal(await deliver(env, at('2026-12-06T20:10Z'), fetchFn), '');
+  assert.equal((await deliver(env, at('2026-12-06T20:10Z'), fetchFn)).message, '');
 
   // 7:20 CT window: Pete is inactive.
-  const m3 = await deliver(env, at('2026-12-07T00:05Z'), fetchFn);
+  const m3 = (await deliver(env, at('2026-12-07T00:05Z'), fetchFn)).message;
   assert.equal(m3, '🤖 Automated alert:\nHeads up for the 7:20 games:\nAl: Pete Quarterback is inactive');
 });
 
@@ -36,13 +36,13 @@ test('clean first window gets the all-clear, exactly once', async () => {
       p4: { player_id: 'p4', first_name: 'Ivy', last_name: 'Colt', team: 'DET', position: 'WR', espn_id: 444 },
     }),
   });
-  const msg = await deliver(env, at('2026-12-06T16:45Z'), fetchFn);
+  const msg = (await deliver(env, at('2026-12-06T16:45Z'), fetchFn)).message;
   assert.equal(
     msg,
     "🤖 Automated alert:\nAll lineups look clean for the 12:00 games ✅ If I spot anything before the later games, I'll reach out.",
   );
-  assert.equal(await deliver(env, at('2026-12-06T16:46Z'), fetchFn), '');
-  assert.equal(await deliver(env, at('2026-12-06T20:10Z'), fetchFn), '');
+  assert.equal((await deliver(env, at('2026-12-06T16:46Z'), fetchFn)).message, '');
+  assert.equal((await deliver(env, at('2026-12-06T20:10Z'), fetchFn)).message, '');
 });
 
 test('cron builds the message ahead of time (T-90) and skips windows with no league starters', async () => {
@@ -56,7 +56,7 @@ test('cron builds the message ahead of time (T-90) and skips windows with no lea
   assert.equal(r.built.length, 1);
   assert.match(r.built[0].message, /^🤖 Automated alert:\n/);
   const day = JSON.parse(env.ALERTS_KV.store.get('day:2026-12-06'));
-  assert.ok(day.pending['2026-12-06T18:00:00.000Z']);
+  assert.ok(day.built['2026-12-06T18:00:00.000Z']);
   // Not due yet at T-3h.
   const early = await tick(env, at('2026-12-06T15:00Z'), fetchFn);
   assert.equal(early.built.length, 0);
@@ -87,4 +87,132 @@ test('HTTP: key is required', async () => {
   assert.equal(bad.status, 401);
   const none = await worker.fetch(new Request('https://x/alerts'), env);
   assert.equal(none.status, 401);
+});
+
+const NOON = '2026-12-06T18:00:00.000Z';
+const day = (env, date = '2026-12-06') => JSON.parse(env.ALERTS_KV.store.get(`day:${date}`));
+const NOON_MSG = ['🤖 Automated alert:', 'Heads up for the 12:00 games:', 'Bo: Cal Wideout is out', 'Bo: Ivy Colt is on bye'].join('\n');
+
+test('on-demand: /alerts builds the window itself when the cron has not yet', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  // No cron tick at all; the phone fetches at T-75 (same minute the cron would build).
+  const r = await deliver(env, at('2026-12-06T16:45Z'), fetchFn);
+  assert.equal(r.message, NOON_MSG);
+  assert.equal(r.source, 'alerts');
+  assert.equal(r.window, NOON);
+  const d = day(env);
+  assert.equal(d.built[NOON].builtBy, 'alerts');
+  assert.equal(d.built[NOON].message, NOON_MSG);
+  assert.equal(d.deliveredAt[NOON], '2026-12-06T16:45:00.000Z');
+  assert.ok(d.delivered.includes(NOON));
+  // A cron run right after must not rebuild or re-queue it.
+  await tick(env, at('2026-12-06T16:45:30Z'), fetchFn);
+  assert.equal((await deliver(env, at('2026-12-06T16:46Z'), fetchFn)).message, '');
+});
+
+test('cron-built message is handed out without any network (upstream down)', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  await tick(env, at('2026-12-06T16:30Z'), fakeFetch());
+  const down = async () => {
+    throw new Error('network down');
+  };
+  const r = await deliver(env, at('2026-12-06T16:45Z'), down);
+  assert.equal(r.message, NOON_MSG);
+  assert.equal(r.source, 'cron');
+});
+
+test('current window runs from T-120 until kickoff', async () => {
+  const fetchFn = fakeFetch();
+  // T-120 exactly: current, built on demand.
+  let env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  assert.equal((await deliver(env, at('2026-12-06T16:00Z'), fetchFn)).message, NOON_MSG);
+  // T-121: too early, nothing built or delivered.
+  env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const early = await deliver(env, at('2026-12-06T15:59Z'), fetchFn);
+  assert.equal(early.message, '');
+  assert.equal(env.ALERTS_KV.store.get('day:2026-12-06'), undefined);
+  // Late fetch, one minute before kickoff: still works.
+  env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  assert.equal((await deliver(env, at('2026-12-06T17:59Z'), fetchFn)).message, NOON_MSG);
+  // At kickoff: no longer current.
+  env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  assert.equal((await deliver(env, at('2026-12-06T18:00Z'), fetchFn)).message, '');
+});
+
+test('a cron-built message from earlier is still handed out on a late fetch', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  await tick(env, at('2026-12-06T16:30Z'), fetchFn);
+  assert.equal((await deliver(env, at('2026-12-06T17:50Z'), fetchFn)).message, NOON_MSG);
+});
+
+test('peek returns the message without marking it delivered', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  const p = await deliver(env, at('2026-12-06T16:40Z'), fetchFn, { peek: true });
+  assert.equal(p.message, NOON_MSG);
+  assert.equal(p.peek, true);
+  assert.deepEqual(day(env).delivered, []);
+  assert.equal(day(env).built[NOON].builtBy, 'alerts'); // peek still stores the build
+  assert.equal((await deliver(env, at('2026-12-06T16:45Z'), fetchFn)).message, NOON_MSG);
+  assert.equal((await deliver(env, at('2026-12-06T16:46Z'), fetchFn, { peek: true })).message, '');
+});
+
+test('status shows each of today\'s windows: built, message, delivered', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  await tick(env, at('2026-12-06T16:30Z'), fetchFn);
+  await deliver(env, at('2026-12-06T16:45:12Z'), fetchFn);
+  const s = await status(env, at('2026-12-06T17:00Z'), fetchFn);
+  assert.equal(s.date, '2026-12-06');
+  assert.deepEqual(
+    s.windows.map((w) => w.kickoff),
+    ['12:00 PM', '3:25 PM', '7:20 PM'],
+  );
+  const noon = s.windows[0];
+  assert.equal(noon.built, '10:30:00 AM');
+  assert.equal(noon.builtBy, 'cron');
+  assert.equal(noon.message, NOON_MSG);
+  assert.equal(noon.delivered, '10:45:12 AM');
+  assert.equal(noon.current, true);
+  assert.equal(s.windows[1].built, null);
+  assert.equal(s.windows[1].delivered, null);
+});
+
+test('HTTP: /alerts logs each request; peek=1 and /alerts/status work', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }), ALERTS_KEY: 'sekret' };
+  const logs = [];
+  const orig = console.log;
+  console.log = (...a) => logs.push(a.join(' '));
+  try {
+    const res = await worker.fetch(new Request('https://x/alerts?key=sekret&peek=1'), env);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.peek, true);
+    assert.equal(typeof body.message, 'string');
+  } finally {
+    console.log = orig;
+  }
+  const line = JSON.parse(logs.find((l) => l.includes('"event":"alerts"')));
+  assert.equal(line.peek, true);
+  assert.ok(line.at);
+  assert.equal(typeof line.message, 'string');
+  const st = await worker.fetch(new Request('https://x/alerts/status?key=nope'), env);
+  assert.equal(st.status, 401);
+});
+
+test('a message stored in the old `pending` format is still delivered after an upgrade', async () => {
+  const legacy = {
+    sent: [],
+    delivered: [],
+    allClearSent: false,
+    pending: { [NOON]: { message: 'old build', keys: ['k'], allClear: false, kickoff: NOON, builtAt: '2026-12-06T16:30:00.000Z' } },
+  };
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG, 'day:2026-12-06': legacy }) };
+  const r = await deliver(env, at('2026-12-06T16:45Z'), fakeFetch());
+  assert.equal(r.message, 'old build');
+  assert.equal(r.source, 'cron');
+  assert.equal(day(env).pending, undefined);
+  assert.deepEqual(day(env).sent, ['k']);
 });

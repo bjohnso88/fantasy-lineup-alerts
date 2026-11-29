@@ -44,6 +44,7 @@ All lineups look clean for the 12:00 games ✅ If I spot anything before the lat
 - **Fantasy playoffs:** only teams still playing for the title get checked. Teams that are eliminated, or only playing for 3rd or 5th place, are left out.
 - **Season over:** alerts stop on their own once your league's championship is done, when the NFL regular season ends, or before your draft. `/schedule` shows `"paused"` with the reason.
 - Your phone calls `GET /alerts?key=...` at T-75. It gets `{"message": "..."}`, and the message is marked as delivered. If nothing is due, it gets `{"message": ""}` and the Shortcut doesn't send anything.
+- A window counts as **current** from 2 hours before kickoff until kickoff, so an early or late fetch still works. If the cron hasn't built the current window's message yet (it can land in the same minute as your phone), `/alerts` builds it on the spot, the same way the cron would.
 
 Data sources (all free, no accounts needed): Sleeper's public API for your league and player injury designations, and ESPN's public NFL endpoints for the schedule, byes, and game-day inactives. ESPN's endpoints are unofficial, so they could change.
 
@@ -153,10 +154,20 @@ Open these in your browser, using your Worker address and key:
 
 - **This week's windows and phone times:** `https://YOUR-WORKER.workers.dev/schedule?key=YOUR_KEY`
 - **Preview the next message** (doesn't mark anything as sent): `https://YOUR-WORKER.workers.dev/preview?key=YOUR_KEY`
+- **Exactly what the phone would get right now**, without using it up: `https://YOUR-WORKER.workers.dev/alerts?key=YOUR_KEY&peek=1`
+- **Today's windows**, with when each message was built, its text, and when it was delivered: `https://YOUR-WORKER.workers.dev/alerts/status?key=YOUR_KEY`
 
 The first time, the Worker still has to look up your league's starters. It looks up about 40 per run, so give it 15 to 30 minutes (or reload `/preview` a few times) before the starter counts are complete.
 
 To watch it run live: `npx wrangler tail`
+
+Every `/alerts` request logs one JSON line (`"event":"alerts"`) with the time, whether it was a peek, which window, whether the message came from the cron or was built on demand, and the message itself. To see only those:
+
+```bash
+npx wrangler tail --format pretty --search '"event":"alerts"'
+```
+
+`wrangler tail` only shows requests while it's running. Older ones are in the Cloudflare dashboard: Workers & Pages, fantasy-lineup-alerts, Logs (search for `"event":"alerts"`).
 
 ---
 
@@ -256,7 +267,7 @@ Layout:
 
 ```
 src/index.js          HTTP routes + cron handler
-src/engine.js         tick (cron), deliver (/alerts), schedule, preview
+src/engine.js         tick (cron), deliver (/alerts), status (/alerts/status), schedule, preview
 src/alerts.js         pure logic: find problems, de-dupe, compose messages
 src/windows.js        group games into kickoff windows
 src/nfl.js            ESPN schedule, byes, game-day inactives
@@ -268,7 +279,7 @@ The README mockup lives in `docs/mockups/` (plain HTML/CSS). Edit it, then run `
 
 KV keys: `config` (your settings), `players` (cached starter info), and `day:YYYY-MM-DD` (what was built, delivered, and sent that day, plus the all-clear flag; expires after 4 days).
 
-`/schedule` and `/preview` accept `&at=2026-12-06T16:30:00Z` to pretend it's a different time.
+`/schedule`, `/preview` and `/alerts/status` accept `&at=2026-12-06T16:30:00Z` to pretend it's a different time.
 
 ### Adding ESPN
 

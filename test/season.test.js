@@ -76,7 +76,7 @@ test('fantasy playoffs: eliminated teams get no alerts', async () => {
     { m: 2, r: 2, t1: 1, t2: null, t2_from: { w: 1 }, w: null, l: null },
   ];
   const fetchFn = fakeFetch({ league: PLAYOFF_LEAGUE, state: state(16), bracket });
-  const msg = await deliver(env, new Date('2026-12-06T16:45Z'), fetchFn);
+  const msg = (await deliver(env, new Date('2026-12-06T16:45Z'), fetchFn)).message;
   assert.equal(
     msg,
     "🤖 Automated alert:\nAll lineups look clean for the 12:00 games ✅ If I spot anything before the later games, I'll reach out.",
@@ -88,7 +88,7 @@ test('season over: no alerts and schedule says why', async () => {
   const fetchFn = fakeFetch({ league: { ...PLAYOFF_LEAGUE, status: 'complete' }, state: state(18) });
   const r = await tick(env, new Date('2026-12-06T16:30Z'), fetchFn);
   assert.match(r.paused, /complete/);
-  assert.equal(await deliver(env, new Date('2026-12-06T16:45Z'), fetchFn), '');
+  assert.equal((await deliver(env, new Date('2026-12-06T16:45Z'), fetchFn)).message, '');
   const s = await schedule(env, new Date('2026-12-06T12:00Z'), fetchFn);
   assert.match(s.paused, /complete/);
   assert.ok(!fetchFn.calls.some((u) => u.includes('/players/nfl/')), 'no player lookups when paused');
