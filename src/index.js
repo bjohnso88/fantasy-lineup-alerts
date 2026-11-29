@@ -2,6 +2,9 @@
 //   GET /alerts?key=SECRET    -> {"message": "..."} for the current window (T-120 until kickoff) and marks it
 //                                delivered; builds it on the spot if the cron hasn't yet ({"message": ""} if nothing is due)
 //   GET /alerts?key=SECRET&peek=1 -> same message, but doesn't mark it delivered
+//   GET /alerts?key=SECRET&latest=1 -> for a manual run: the current message if one is due, otherwise
+//                                what the next window would say, otherwise today's latest message
+//   When there's nothing to send, "message" is left out (Shortcuts treats "" as having a value).
 //   GET /alerts/status?key=SECRET -> today's windows: when built, message text, when delivered
 //   GET /schedule?key=SECRET  -> this week's kickoff windows and phone fetch (T-75) times
 //   GET /preview?key=SECRET   -> what the next window's message would say (doesn't mark anything)
@@ -32,20 +35,21 @@ function parseAt(url) {
   return isNaN(d) ? new Date() : d;
 }
 
-function isPeek(url) {
-  const v = (url.searchParams.get('peek') || '').toLowerCase();
+function flag(url, name) {
+  const v = (url.searchParams.get(name) || '').toLowerCase();
   return v === '1' || v === 'true' || v === 'yes';
 }
 
-// GET /alerts. Always answers 200 with a "message" (empty on any error) so the
-// phone Shortcut never texts an error, and logs one line per request for
-// `wrangler tail` / the dashboard's Logs tab.
+// GET /alerts. Always answers 200, with "message" only when there is something
+// to send (never on an error), so the phone Shortcut never texts an error or a
+// blank. Logs one line per request for `wrangler tail` / the dashboard's Logs tab.
 async function alerts(url, env, request) {
-  const peek = isPeek(url);
+  const peek = flag(url, 'peek');
+  const latest = flag(url, 'latest');
   const started = Date.now();
   let result;
   try {
-    result = await deliver(env, new Date(), fetch, { peek });
+    result = await deliver(env, new Date(), fetch, { peek, latest });
   } catch (err) {
     console.error(err);
     result = { message: '', error: String(err.message || err) };
@@ -55,6 +59,7 @@ async function alerts(url, env, request) {
       event: 'alerts',
       at: new Date(started).toISOString(),
       peek,
+      latest,
       ms: Date.now() - started,
       colo: request.cf?.colo,
       window: result.window || null,
@@ -64,9 +69,12 @@ async function alerts(url, env, request) {
       error: result.error,
     }),
   );
-  const body = { message: result.message };
+  const body = {};
+  if (result.message) body.message = result.message;
   if (result.error) body.error = result.error;
-  if (peek) Object.assign(body, { peek: true, window: result.window, source: result.source, builtAt: result.builtAt, note: result.note });
+  if (peek || latest) {
+    Object.assign(body, { peek: peek || undefined, latest: latest || undefined, window: result.window, source: result.source, builtAt: result.builtAt, note: result.note });
+  }
   return json(body);
 }
 

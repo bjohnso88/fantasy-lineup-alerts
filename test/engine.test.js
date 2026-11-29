@@ -190,7 +190,9 @@ test('HTTP: /alerts logs each request; peek=1 and /alerts/status work', async ()
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.peek, true);
-    assert.equal(typeof body.message, 'string');
+    // Nothing due right now in the fake week: "message" is left out entirely,
+    // because Shortcuts treats "" as having a value and opens a blank text.
+    assert.equal('message' in body, false);
   } finally {
     console.log = orig;
   }
@@ -236,4 +238,55 @@ test('failed inactives lookups are recorded and flagged in status', async () => 
   assert.equal(day(env).built[NOON].inactives.rostersFailed, 4);
   const s = await status(env, at('2026-12-06T16:31Z'), base);
   assert.match(s.windows[0].inactives, /4 lookups FAILED/);
+});
+
+test('latest (manual run): sends the current window and marks it delivered', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  const r = await deliver(env, at('2026-12-06T16:45Z'), fetchFn, { latest: true });
+  assert.equal(r.message, NOON_MSG);
+  assert.ok(day(env).delivered.includes(NOON));
+  // The automation a minute later doesn't send it again.
+  assert.equal((await deliver(env, at('2026-12-06T16:46Z'), fetchFn)).message, '');
+});
+
+test('latest (manual run): no current window -> what the next window would say, not delivered', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  // 9:00 AM CT, three hours before the noon games: nothing current.
+  assert.equal((await deliver(env, at('2026-12-06T15:00Z'), fetchFn)).message, '');
+  const r = await deliver(env, at('2026-12-06T15:00Z'), fetchFn, { latest: true });
+  assert.equal(r.source, 'next-window');
+  assert.match(r.message, /Heads up for the 12:00 games/);
+  // Nothing stored or marked delivered, so the automation still sends it at T-75.
+  assert.equal(env.ALERTS_KV.store.get('day:2026-12-06'), undefined);
+  assert.equal((await deliver(env, at('2026-12-06T16:45Z'), fetchFn)).message, r.message);
+});
+
+test('latest (manual run): after everything went out, resends today\'s latest message', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  await deliver(env, at('2026-12-06T16:45Z'), fetchFn); // noon alert goes out
+  // 4:50 PM CT: the 3:25 window had nothing new and the night window isn't current.
+  const r = await deliver(env, at('2026-12-06T22:50Z'), fetchFn, { latest: true });
+  assert.equal(r.source, 'last-built');
+  assert.equal(r.message, NOON_MSG);
+});
+
+test('HTTP: an error or nothing due never includes "message" (so the Shortcut sends nothing)', async () => {
+  // No network in tests: the real fetch fails, which must still leave "message" out.
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }), ALERTS_KEY: 'sekret' };
+  const orig = console.log;
+  const origErr = console.error;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    for (const q of ['', '&latest=1']) {
+      const body = await (await worker.fetch(new Request('https://x/alerts?key=sekret' + q), env)).json();
+      assert.equal('message' in body, false, JSON.stringify(body));
+    }
+  } finally {
+    console.log = orig;
+    console.error = origErr;
+  }
 });
