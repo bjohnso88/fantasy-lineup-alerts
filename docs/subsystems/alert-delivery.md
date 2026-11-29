@@ -36,7 +36,11 @@ How a kickoff window's message gets from "built" to "texted by the iPhone Shortc
      result.
    - Unless `peek`, it marks the window delivered: `delivered[]`, `deliveredAt[id]`,
      adds the problem keys to `sent[]` and sets `allClearSent` if it was the all-clear.
-3. **Peek / status.** `?peek=1` (`isPeek`, `src/index.js:35`) runs the same path but skips
+3. **Manual run (`latest=1`).** If nothing is current, `deliver` falls back to
+   `latestMessage`. That returns what the next window would say (via `preview`, which
+   stores nothing), or else the most recent non-empty build today. It never marks
+   anything delivered unless it handed out the current window through the normal path.
+4. **Peek / status.** `?peek=1` (`flag`, `src/index.js`) runs the same path but skips
    marking it delivered. `/alerts/status` (`status`, `src/engine.js:279`) lists today's
    windows with built time and source, message text and delivered time. It needs one
    ESPN call for the schedule, and if that fails it falls back to what is stored.
@@ -87,15 +91,17 @@ regular injury report, and those already arrive through the Sleeper designation.
 
 ## HTTP contract
 
-> ⚠️ `/alerts` must always answer 200 with a `message` string, empty on any error
-> (`alerts`, `src/index.js:43`). The Shortcut texts whatever is in `message`, so an
-> error page or a non-200 response would be sent to the group chat or break the automation.
+> ⚠️ `/alerts` must always answer 200, and must **leave `message` out** when there
+> is nothing to send or on any error (`alerts`, `src/index.js`). iOS Shortcuts treats
+> an empty string `""` as "has any value", so `"message": ""` opened a blank group
+> text on Nov 29, 2026. The Shortcut texts whatever is in `message`, so an error page
+> or a non-200 response would also end up in the group chat.
 
-> ⚠️ The key check uses the constant-time `safeEqual` (`src/index.js:20`,
-> `src/index.js:83`). Don't replace it with `===`.
+> ⚠️ The key check uses the constant-time `safeEqual` (`src/index.js`).
+> Don't replace it with `===`.
 
-Every `/alerts` request logs one JSON line, `"event":"alerts"` (`src/index.js:55`), with
-time, peek, window, source, message, colo and duration. Watch them with
+Every `/alerts` request logs one JSON line, `"event":"alerts"` (`src/index.js`), with
+time, peek, latest, window, source, message, colo and duration. Watch them with
 `npx wrangler tail --format pretty --search '"event":"alerts"'`. Older lines are in the
 dashboard's Logs tab, since observability is persisted.
 

@@ -43,7 +43,7 @@ All lineups look clean for the 12:00 games ✅ If I spot anything before the lat
 - Each problem is sent once per day, so the same issue won't be repeated.
 - **Fantasy playoffs:** only teams still playing for the title get checked. Teams that are eliminated, or only playing for 3rd or 5th place, are left out.
 - **Season over:** alerts stop on their own once your league's championship is done, when the NFL regular season ends, or before your draft. `/schedule` shows `"paused"` with the reason.
-- Your phone calls `GET /alerts?key=...` at T-75. It gets `{"message": "..."}`, and the message is marked as delivered. If nothing is due, it gets `{"message": ""}` and the Shortcut doesn't send anything.
+- Your phone calls `GET /alerts?key=...` at T-75. It gets `{"message": "..."}`, and the message is marked as delivered. If nothing is due, the reply has no `message` at all, so the Shortcut's "has any value" check stops it from sending (an empty `""` would count as a value in Shortcuts and open a blank text).
 - A window counts as **current** from 2 hours before kickoff until kickoff, so an early or late fetch still works. If the cron hasn't built the current window's message yet (it can land in the same minute as your phone), `/alerts` builds it on the spot, the same way the cron would.
 
 Data sources (all free, no accounts needed): Sleeper's public API for your league and player injury designations, and ESPN's public NFL endpoints for the schedule, byes, and game-day inactives. ESPN's endpoints are unofficial, so they could change.
@@ -154,7 +154,7 @@ Open these in your browser, using your Worker address and key:
 
 - **This week's windows and phone times:** `https://YOUR-WORKER.workers.dev/schedule?key=YOUR_KEY`
 - **Preview the next message** (doesn't mark anything as sent): `https://YOUR-WORKER.workers.dev/preview?key=YOUR_KEY`
-- **Exactly what the phone would get right now**, without using it up: `https://YOUR-WORKER.workers.dev/alerts?key=YOUR_KEY&peek=1`
+- **Exactly what the phone would get right now**, without using it up: `https://YOUR-WORKER.workers.dev/alerts?key=YOUR_KEY&peek=1` (add `&latest=1` to see what the on-demand shortcut would send)
 - **Today's windows**, with when each message was built, its text, and when it was delivered: `https://YOUR-WORKER.workers.dev/alerts/status?key=YOUR_KEY`
 
 The first time, the Worker still has to look up your league's starters. It looks up about 40 per run, so give it 15 to 30 minutes (or reload `/preview` a few times) before the starter counts are complete.
@@ -212,6 +212,16 @@ End If
 Repeat for each time below. A fast way to do that: build one automation, then make the others the same way with a different time and day.
 
 Tip: tap the play button in the shortcut editor to test it. If nothing is due, nothing is sent.
+
+### A shortcut to send on demand
+
+Make one more shortcut (not an automation) with the same actions, but add `&latest=1` to the end of the URL. When you run it, it sends:
+
+1. the current window's message, if one is due (and marks it delivered, so the automation won't send it again);
+2. otherwise, what the next window's message would say right now (nothing is marked delivered);
+3. otherwise, the most recent message built today.
+
+Use the plain URL (without `latest`) for the timed automations.
 
 ### Suggested automation times
 

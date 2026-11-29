@@ -217,9 +217,10 @@ function candidateDates(now, timeZone) {
  * 2. Otherwise build any current, unbuilt window right now (same logic as
  *    the cron), store it, and hand that out.
  * Unless `peek`, the handed-out window is marked delivered.
+ * With `latest` (a manual run) and nothing current, falls back to latestMessage.
  * Returns {message, window, source, ...} (source: 'cron' | 'alerts' | null).
  */
-export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = false } = {}) {
+export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = false, latest = false } = {}) {
   const config = await loadConfig(env);
   const dates = candidateDates(now, config.timezone);
   const days = {};
@@ -264,6 +265,7 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
         : `No kickoff window in the next ${CURRENT_WINDOW_MINUTES} minutes.`;
     }
   }
+  if (!pick && latest) return latestMessage(env, now, fetchFn, config, note);
   if (!pick) return { message: '', window: null, source: null, note };
 
   const out = { message: pick.b.message, window: pick.id, source: pick.b.builtBy || 'cron', builtAt: pick.b.builtAt };
@@ -277,6 +279,29 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
     if (!d.built[pick.id]) d.built[pick.id] = pick.b;
   });
   return { ...out, deliveredAt };
+}
+
+// A manual run (`latest`) with no current window: what the bot would say
+// right now. First the next upcoming window's message (built fresh, not stored),
+// otherwise the most recent message built today. Never marks anything delivered.
+async function latestMessage(env, now, fetchFn, config, note) {
+  try {
+    const p = await preview(env, now, fetchFn);
+    if (p.message) {
+      return { message: p.message, window: p.windowId, source: 'next-window', note: `Next window (${p.window}); not marked delivered.` };
+    }
+  } catch (err) {
+    console.error('latest: preview of the next window failed', String(err));
+  }
+  const day = await readDay(env.ALERTS_KV, localDate(now, config.timezone));
+  let best = null;
+  for (const [id, b] of Object.entries(day.built)) {
+    if (b.message && (!best || id > best.id)) best = { id, b };
+  }
+  if (best) {
+    return { message: best.b.message, window: best.id, source: 'last-built', builtAt: best.b.builtAt, note: 'Most recent message built today; not marked delivered.' };
+  }
+  return { message: '', window: null, source: null, note: note || 'Nothing to send today.' };
 }
 
 // ---------- GET /alerts/status ----------
@@ -372,6 +397,7 @@ export async function preview(env, now = new Date(), fetchFn = fetch) {
   const r = await evaluateWindow(ctx, w, day);
   return {
     window: `${formatDay(w.kickoff, ctx.config.timezone)} ${formatTime(w.kickoff, ctx.config.timezone, true)}`,
+    windowId: w.id,
     isFirstOfDay: r.isFirstOfDay,
     message: r.message,
     problems: r.problems,
