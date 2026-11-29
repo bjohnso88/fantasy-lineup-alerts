@@ -7,20 +7,33 @@ import { fetchWeek, fetchInactives } from './nfl.js';
 import { buildWindows, windowHasStarters, firstWindowWithStarters } from './windows.js';
 import { findProblems, decideWindowMessage } from './alerts.js';
 import { refreshPlayers } from './players.js';
-import { localDate, formatTime, formatDay, minutesBetween } from './time.js';
+import { localDate, formatTime, formatDay, formatClock, minutesBetween } from './time.js';
 
 const SOON_HOURS = 4; // refresh these players' injury status more often
 const INACTIVES_MINUTES = 120; // only look for inactives this close to kickoff
 const DAY_TTL_SECONDS = 4 * 24 * 3600;
+// /alerts treats a window as "current" from this many minutes before kickoff
+// until kickoff, so a slightly early or late phone fetch still gets its message.
+export const CURRENT_WINDOW_MINUTES = 120;
 
 // ---------- KV helpers ----------
 
+// day:<YYYY-MM-DD> holds, per kickoff window id:
+//   built[id]       = {message, keys, allClear, kickoff, builtAt, builtBy, skipped}
+//   deliveredAt[id] = ISO time /alerts handed the message out
+// plus `delivered` (window ids), `sent` (problem keys) and `allClearSent` for de-duping.
 function emptyDay() {
-  return { sent: [], delivered: [], allClearSent: false, pending: {} };
+  return { sent: [], delivered: [], deliveredAt: {}, allClearSent: false, built: {} };
 }
 
 export async function readDay(kv, date) {
-  return { ...emptyDay(), ...((await kv.get(`day:${date}`, 'json')) || {}) };
+  const day = { ...emptyDay(), ...((await kv.get(`day:${date}`, 'json')) || {}) };
+  // Records written before `built` existed kept undelivered messages in `pending`.
+  if (day.pending) {
+    for (const [id, p] of Object.entries(day.pending)) if (!day.built[id]) day.built[id] = { builtBy: 'cron', ...p };
+    delete day.pending;
+  }
+  return day;
 }
 
 // Read-modify-write right away to keep the race window small.
@@ -142,6 +155,31 @@ async function evaluateWindow(ctx, w, day) {
   };
 }
 
+// Evaluate one window and save the result under day.built (unless it was
+// delivered in the meantime). Used by the cron and by /alerts on demand.
+async function buildAndStore(ctx, w, day, builtBy) {
+  const r = await evaluateWindow(ctx, w, day);
+  const record = {
+    message: r.message,
+    keys: r.keys || [],
+    allClear: !!r.allClear,
+    kickoff: w.id,
+    builtAt: ctx.now.toISOString(),
+    builtBy,
+    skipped: r.skipped || null,
+  };
+  await updateDay(ctx.env.ALERTS_KV, w.localDate, (d) => {
+    if (d.delivered.includes(w.id)) return;
+    d.built[w.id] = record;
+  });
+  return { ...r, record };
+}
+
+function isCurrent(kickoff, now) {
+  const mins = minutesBetween(now, new Date(kickoff));
+  return mins > 0 && mins <= CURRENT_WINDOW_MINUTES;
+}
+
 // ---------- cron ----------
 
 export async function tick(env, now = new Date(), fetchFn = fetch) {
@@ -153,21 +191,7 @@ export async function tick(env, now = new Date(), fetchFn = fetch) {
   for (const w of due) {
     const day = await readDay(env.ALERTS_KV, w.localDate);
     if (day.delivered.includes(w.id)) continue;
-    const r = await evaluateWindow(ctx, w, day);
-    await updateDay(env.ALERTS_KV, w.localDate, (d) => {
-      if (d.delivered.includes(w.id)) return;
-      if (r.message) {
-        d.pending[w.id] = {
-          message: r.message,
-          keys: r.keys,
-          allClear: r.allClear,
-          kickoff: w.id,
-          builtAt: now.toISOString(),
-        };
-      } else {
-        delete d.pending[w.id];
-      }
-    });
+    const r = await buildAndStore(ctx, w, day, 'cron');
     built.push({ window: w.id, message: r.message, skipped: r.skipped || null });
   }
   return { week: ctx.week.week, playersRefreshed: refreshed.refreshed, subrequests: ctx.http.used, built };
@@ -175,31 +199,122 @@ export async function tick(env, now = new Date(), fetchFn = fetch) {
 
 // ---------- GET /alerts ----------
 
-export async function deliver(env, now = new Date(), fetchFn = fetch) {
-  // Rebuild first so the phone gets the freshest data (e.g. late inactives).
-  try {
-    await tick(env, now, fetchFn);
-  } catch (err) {
-    console.error('tick before delivery failed; using last built message', String(err));
-  }
+// Which local dates can hold a window that's current right now.
+function candidateDates(now, timeZone) {
+  const later = new Date(now.getTime() + CURRENT_WINDOW_MINUTES * 60_000);
+  return [...new Set([localDate(now, timeZone), localDate(later, timeZone)])];
+}
+
+/**
+ * What the phone gets. A window is current from T-120 until kickoff.
+ * 1. If the cron already built a message for a current window, hand that out
+ *    (no network needed, so a busy or failing upstream can't empty it).
+ * 2. Otherwise build any current, unbuilt window right now (same logic as
+ *    the cron), store it, and hand that out.
+ * Unless `peek`, the handed-out window is marked delivered.
+ * Returns {message, window, source, ...} (source: 'cron' | 'alerts' | null).
+ */
+export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = false } = {}) {
   const config = await loadConfig(env);
-  const dates = [...new Set([localDate(now, config.timezone), localDate(new Date(now.getTime() + 3 * 3600_000), config.timezone)])];
-  let pick = null;
-  for (const date of dates) {
-    const day = await readDay(env.ALERTS_KV, date);
-    for (const [id, p] of Object.entries(day.pending)) {
-      if (day.delivered.includes(id) || !p.message || new Date(p.kickoff) <= now) continue;
-      if (!pick || p.kickoff < pick.p.kickoff) pick = { date, id, p };
+  const dates = candidateDates(now, config.timezone);
+  const days = {};
+  for (const date of dates) days[date] = await readDay(env.ALERTS_KV, date);
+
+  const findStored = () => {
+    let pick = null;
+    for (const date of dates) {
+      const day = days[date];
+      for (const [id, b] of Object.entries(day.built)) {
+        if (day.delivered.includes(id) || !b.message || !isCurrent(b.kickoff, now)) continue;
+        if (!pick || b.kickoff < pick.b.kickoff) pick = { date, id, b };
+      }
+    }
+    return pick;
+  };
+
+  let pick = findStored();
+  let note;
+  if (!pick) {
+    // Nothing stored: build current windows that haven't been built yet.
+    const ctx = await prepare(env, now, fetchFn);
+    if (ctx.paused) return { message: '', window: null, source: null, note: `Alerts are paused: ${ctx.paused}` };
+    const current = ctx.windows.filter((w) => isCurrent(w.id, now));
+    const toBuild = current.filter((w) => {
+      const day = days[w.localDate];
+      return day && !day.delivered.includes(w.id) && !day.built[w.id];
+    });
+    if (toBuild.length) {
+      await refresh(ctx, toBuild);
+      for (const w of toBuild) {
+        const day = days[w.localDate];
+        const r = await buildAndStore(ctx, w, day, 'alerts');
+        day.built[w.id] = r.record;
+        if (r.message) break; // the earliest window with something to say wins
+      }
+      pick = findStored();
+    }
+    if (!pick) {
+      note = current.length
+        ? 'Current window has nothing new to send (or was already delivered).'
+        : `No kickoff window in the next ${CURRENT_WINDOW_MINUTES} minutes.`;
     }
   }
-  if (!pick) return '';
+  if (!pick) return { message: '', window: null, source: null, note };
+
+  const out = { message: pick.b.message, window: pick.id, source: pick.b.builtBy || 'cron', builtAt: pick.b.builtAt };
+  if (peek) return { ...out, peek: true };
+  const deliveredAt = now.toISOString();
   await updateDay(env.ALERTS_KV, pick.date, (d) => {
     if (!d.delivered.includes(pick.id)) d.delivered.push(pick.id);
-    d.sent = [...new Set([...d.sent, ...pick.p.keys])];
-    if (pick.p.allClear) d.allClearSent = true;
-    delete d.pending[pick.id];
+    d.deliveredAt[pick.id] = d.deliveredAt[pick.id] || deliveredAt;
+    d.sent = [...new Set([...d.sent, ...(pick.b.keys || [])])];
+    if (pick.b.allClear) d.allClearSent = true;
+    if (!d.built[pick.id]) d.built[pick.id] = pick.b;
   });
-  return pick.p.message;
+  return { ...out, deliveredAt };
+}
+
+// ---------- GET /alerts/status ----------
+
+export async function status(env, now = new Date(), fetchFn = fetch) {
+  const config = await loadConfig(env);
+  const tz = config.timezone;
+  const today = localDate(now, tz);
+  const day = await readDay(env.ALERTS_KV, today);
+  let windows = [];
+  let error;
+  try {
+    const http = makeHttp(fetchFn, config.maxSubrequests);
+    const week = await fetchWeek(http);
+    windows = buildWindows(week.games, tz).filter((w) => w.localDate === today);
+  } catch (err) {
+    error = `Couldn't load the NFL schedule (${String(err.message || err)}); showing only what's stored.`;
+  }
+  const ids = [...new Set([...windows.map((w) => w.id), ...Object.keys(day.built), ...day.delivered])].sort();
+  const byId = new Map(windows.map((w) => [w.id, w]));
+  const clock = (iso) => (iso ? formatClock(new Date(iso), tz) : null);
+  return {
+    date: today,
+    timezone: tz,
+    now: formatClock(now, tz),
+    error,
+    windows: ids.map((id) => {
+      const b = day.built[id];
+      const w = byId.get(id);
+      const deliveredAt = day.deliveredAt[id] || null;
+      return {
+        kickoff: formatTime(new Date(id), tz, true),
+        id,
+        games: w ? w.games.map((g) => g.name) : undefined,
+        current: isCurrent(id, now),
+        built: clock(b?.builtAt),
+        builtBy: b?.builtBy || null,
+        message: b ? b.message : null,
+        skipped: b?.skipped || undefined,
+        delivered: deliveredAt ? clock(deliveredAt) : day.delivered.includes(id) ? 'yes (time not recorded)' : null,
+      };
+    }),
+  };
 }
 
 // ---------- GET /schedule ----------
