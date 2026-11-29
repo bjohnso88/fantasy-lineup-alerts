@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildWindows, firstWindowWithStarters } from '../src/windows.js';
-import { parseScoreboard, normalizeTeam, parseGameRoster } from '../src/nfl.js';
+import { parseScoreboard, normalizeTeam, parseTeamRoster } from '../src/nfl.js';
 import { formatTime, localDate } from '../src/time.js';
 import { pickRefresh } from '../src/players.js';
 import { buildTeams, normalizeSleeperPlayer } from '../src/providers/sleeper.js';
@@ -36,9 +36,26 @@ test('first window of the day is the first one with league starters', () => {
   assert.equal(firstWindowWithStarters(windows, '2026-12-03', starters), null);
 });
 
-test('game roster: didNotPlay = inactive; empty roster = not posted', () => {
-  assert.deepEqual([...parseGameRoster({ entries: [{ playerId: 5, didNotPlay: true }, { playerId: 6, didNotPlay: false }] })], ['5']);
-  assert.equal(parseGameRoster({ entries: [] }), null);
+test('team roster: only game-day "Out" entries count as inactive; nothing yet = not posted', () => {
+  const kickoff = '2026-11-29T21:25Z';
+  const roster = {
+    athletes: [
+      {
+        position: 'offense',
+        items: [
+          { id: 4431452, displayName: 'Drake Maye', injuries: [{ status: 'Out', date: '2026-11-29T19:42Z' }] },
+          { id: 99, displayName: 'Friday Out', injuries: [{ status: 'Out', date: '2026-11-27T20:00Z' }] },
+          { id: 98, displayName: 'On IR', injuries: [{ status: 'Injured Reserve', date: '2026-11-29T19:40Z' }] },
+          { id: 97, displayName: 'Questionable', injuries: [{ status: 'Questionable', date: '2026-11-29T19:40Z' }] },
+          { id: 96, displayName: 'Healthy', injuries: [] },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual([...parseTeamRoster(roster, kickoff)], ['4431452']);
+  // Before the inactives are posted, only older reports exist: not posted yet.
+  assert.equal(parseTeamRoster({ athletes: [{ items: [roster.athletes[0].items[1]] }] }, kickoff), null);
+  assert.equal(parseTeamRoster({}, kickoff), null);
 });
 
 test('player refresh: missing first, then soon-to-play stale, then the rest', () => {

@@ -97,10 +97,26 @@ export function fakeFetch({
     if (/\/v1\/league\/[^/]+$/.test(url)) return ok(league);
     const pm = url.match(/players\/nfl\/([^/?]+)$/);
     if (pm) return playerData[pm[1]] ? ok(playerData[pm[1]]) : new Response('null', { status: 200 });
-    const rm = url.match(/competitors\/(\d+)\/roster$/);
+    const rm = url.match(/teams\/(\d+)\/roster$/);
     if (rm) {
+      // ESPN team roster: game-day inactives are "Out" entries stamped ~90 min before kickoff.
       const out = inactives[rm[1]] || [];
-      return ok({ entries: [{ playerId: 1, didNotPlay: false }, ...out.map((id) => ({ playerId: id, didNotPlay: true }))] });
+      const kick = (scoreboard.events || []).find((e) =>
+        e.competitions?.[0]?.competitors?.some((c) => c.team?.id === rm[1]),
+      )?.date;
+      const stamp = kick ? new Date(Date.parse(kick) - 90 * 60_000).toISOString() : null;
+      return ok({
+        athletes: [
+          {
+            position: 'offense',
+            items: [
+              { id: '1', displayName: 'Healthy Guy', injuries: [] },
+              { id: '2', displayName: 'Old Report', injuries: [{ status: 'Out', date: '2026-11-01T12:00Z' }] },
+              ...out.map((id) => ({ id: String(id), displayName: `P${id}`, injuries: [{ status: 'Out', date: stamp }] })),
+            ],
+          },
+        ],
+      });
     }
     return new Response('not found', { status: 404 });
   };

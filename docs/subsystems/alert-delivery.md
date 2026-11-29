@@ -7,9 +7,10 @@ sources:
   - code: src/engine.js
   - code: src/index.js
   - code: src/config.js
+  - code: src/nfl.js
   - code: wrangler.toml
   - code: test/engine.test.js
-verified_at: 762cf8b
+verified_at: e4dce29
 ---
 
 # Alert delivery
@@ -62,6 +63,27 @@ delivery** so status can show them.
 > ⚠️ KV is eventually consistent across Cloudflare locations (up to about 60 s). The cron and
 > the phone can land in different locations, so a read-modify-write overlap in that
 > minute is still possible. The `/alerts` log line records `colo` so this can be spotted.
+
+## Game-day inactives
+
+Within 2 hours of kickoff each build also checks game-day inactives
+(`fetchInactives`, `src/nfl.js`). It reads ESPN's public **team roster** for both teams
+in each game (`teamRosterUrl`), which costs one request per team. A player counts as inactive when one
+of their `injuries` entries has status `Out` (or `Inactive`) stamped within
+`GAME_DAY_HOURS` (8) before kickoff (`parseTeamRoster`). Older `Out` entries are the
+regular injury report, and those already arrive through the Sleeper designation.
+
+> ⚠️ Don't switch back to ESPN's core API (`sports.core.api.espn.com/.../competitors/{id}/roster`,
+> the per-game `didNotPlay` list). ESPN answers 403 to every request from Cloudflare's
+> network, whatever the user-agent. That was confirmed from a Worker on Nov 29, 2026.
+> Before then every inactives check was failing without anyone noticing.
+
+> ⚠️ ESPN's game `summary` endpoint marks inactives too (`fantasyStatus: INACTIVE`) but
+> lists at most 5 players per team, so it misses some. Use the team roster.
+
+> ⚠️ A failed lookup must stay visible. `fetchInactives` counts failures, logs an error,
+> and the build stores `inactives.rostersFailed`, which `/alerts/status` shows. Don't swallow
+> these errors back into a warning, or a window looks clean when the check never ran.
 
 ## HTTP contract
 

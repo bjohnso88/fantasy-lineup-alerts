@@ -4,7 +4,7 @@
 import { mapLimit } from './http.js';
 
 const SCOREBOARD = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard';
-const CORE = 'https://sports.core.api.espn.com/v2/sports/football/leagues/nfl';
+const SITE = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl';
 
 // ESPN and fantasy platforms mostly agree on team abbreviations. Map the odd ones
 // to the Sleeper style so everything compares cleanly.
@@ -46,40 +46,63 @@ export async function fetchWeek(http) {
   return parseScoreboard(await http.json(SCOREBOARD));
 }
 
-export function rosterUrl(gameId, espnTeamId) {
-  return `${CORE}/events/${gameId}/competitions/${gameId}/competitors/${espnTeamId}/roster`;
+// ESPN's team roster (same public site API as the scoreboard). Each athlete
+// carries an `injuries` list; game-day inactives show up as status "Out"
+// stamped about 90 minutes before kickoff.
+// (The core API's per-game rosters have a didNotPlay flag, but ESPN answers
+// 403 to every request from Cloudflare's network, so they can't be used.)
+export function teamRosterUrl(espnTeamId) {
+  return `${SITE}/teams/${espnTeamId}/roster`;
 }
 
-// Returns the ESPN athlete IDs marked "did not play" (game-day inactives),
-// or null if the game roster isn't posted yet.
-export function parseGameRoster(json) {
-  const entries = json?.entries;
-  if (!Array.isArray(entries) || entries.length === 0) return null;
+// Game-day inactives are stamped within this many hours before kickoff;
+// older "Out" entries are the regular injury report, which comes through
+// the fantasy platform's designations instead.
+export const GAME_DAY_HOURS = 8;
+const INACTIVE_STATUSES = new Set(['out', 'inactive']);
+
+// Returns the ESPN athlete IDs ruled out/inactive on game day for this kickoff,
+// or null if the team's game-day list isn't posted yet.
+export function parseTeamRoster(json, kickoff) {
+  const groups = json?.athletes;
+  if (!Array.isArray(groups)) return null;
+  const athletes = groups.flatMap((g) => (Array.isArray(g?.items) ? g.items : g?.id ? [g] : []));
+  const kick = new Date(kickoff).getTime();
+  const since = kick - GAME_DAY_HOURS * 3600_000;
   const inactive = new Set();
-  for (const e of entries) if (e.didNotPlay === true) inactive.add(String(e.playerId));
-  return inactive;
+  for (const a of athletes) {
+    for (const inj of a?.injuries || []) {
+      const at = Date.parse(inj?.date);
+      if (!INACTIVE_STATUSES.has(String(inj?.status || '').toLowerCase()) || !(at >= since && at <= kick)) continue;
+      if (a.id != null) inactive.add(String(a.id));
+    }
+  }
+  return inactive.size ? inactive : null;
 }
 
-// Fetch inactives for every team in the given games. Inactive lists come out
+// Fetch game-day inactives for every team in the given games. They come out
 // about 90 minutes before kickoff, so before that this usually finds nothing.
 export async function fetchInactives(http, games) {
   const jobs = [];
   for (const g of games) {
-    if (g.homeEspnId) jobs.push(rosterUrl(g.id, g.homeEspnId));
-    if (g.awayEspnId) jobs.push(rosterUrl(g.id, g.awayEspnId));
+    if (g.homeEspnId) jobs.push({ url: teamRosterUrl(g.homeEspnId), kickoff: g.kickoff });
+    if (g.awayEspnId) jobs.push({ url: teamRosterUrl(g.awayEspnId), kickoff: g.kickoff });
   }
   const inactive = new Set();
   let posted = 0;
-  await mapLimit(jobs, 6, async (url) => {
+  let failed = 0;
+  await mapLimit(jobs, 6, async ({ url, kickoff }) => {
     try {
-      const ids = parseGameRoster(await http.json(url));
+      const ids = parseTeamRoster(await http.json(url), kickoff);
       if (ids) {
         posted++;
         ids.forEach((id) => inactive.add(id));
       }
     } catch (err) {
+      failed++;
       console.warn('inactives fetch failed', url, String(err));
     }
   });
-  return { inactive, rostersPosted: posted, rostersChecked: jobs.length };
+  if (failed) console.error(`inactives: ${failed} of ${jobs.length} lookups failed; inactive starters may be missed`);
+  return { inactive, rostersPosted: posted, rostersChecked: jobs.length, rostersFailed: failed };
 }
