@@ -220,7 +220,7 @@ test('a message stored in the old `pending` format is still delivered after an u
 test('failed inactives lookups are recorded and flagged in status', async () => {
   const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
   const base = fakeFetch();
-  const fetchFn = async (url, init) => (/competitors\/\d+\/roster$/.test(url) ? new Response('Forbidden', { status: 403 }) : base(url, init));
+  const fetchFn = async (url, init) => (/teams\/\d+\/roster$/.test(url) ? new Response('Forbidden', { status: 403 }) : base(url, init));
   const errors = [];
   const orig = console.error;
   const origWarn = console.warn;
