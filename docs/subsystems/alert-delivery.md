@@ -29,13 +29,14 @@ How a kickoff window's message gets from "built" to "texted by the iPhone Shortc
    `src/config.js:15`). `deliver` (`src/engine.js:217`):
    - A window is **current** from T-120 until kickoff (`CURRENT_WINDOW_MINUTES`,
      `src/engine.js:17`; `isCurrent`, `src/engine.js:178`).
-   - If a current window has a stored, undelivered, non-empty build, that is returned
-     with **no network calls**.
-   - Otherwise it runs the cron's logic (`prepare` + `refresh` + `buildAndStore` with
-     `builtBy: 'alerts'`) for current windows that have no build yet, then returns the
-     result.
-   - Unless `peek`, it marks the window delivered: `delivered[]`, `deliveredAt[id]`,
-     adds the problem keys to `sent[]` and sets `allClearSent` if it was the all-clear.
+   - It runs the cron's logic (`prepare` + `refresh` + `buildAndStore` with
+     `builtBy: 'alerts'`) for any current window that has no build yet.
+   - **Every** current, undelivered window with a message goes into **one** text
+     (`combineMessages`: the prefix line once, then each window's lines). So a single
+     fetch during the afternoon games covers both 3:05 and 3:25.
+   - Unless `peek`, it marks every window in that text delivered: `delivered[]`,
+     `deliveredAt[id]`, adds the problem keys to `sent[]` and sets `allClearSent` if one
+     was the all-clear.
 3. **Manual run (`latest=1`).** If nothing is current, `deliver` falls back to
    `latestMessage`. That returns what the next window would say (via `preview`, which
    stores nothing), or else the most recent non-empty build today. It never marks
@@ -62,7 +63,9 @@ delivery** so status can show them.
 
 > ⚠️ Don't add a full rebuild (`tick`) back into `deliver`. The old code did that, so a fetch
 > and the cron built the same window at once, which is the race that sent the phone
-> an empty message. The stored-build path is deliberately network-free.
+> an empty message. `deliver` builds only windows that have **no** build yet. If that
+> on-demand step fails while something is already stored, it logs the error and sends
+> the stored message anyway. Keep that `try`/`catch`.
 
 > ⚠️ KV is eventually consistent across Cloudflare locations (up to about 60 s). The cron and
 > the phone can land in different locations, so a read-modify-write overlap in that
