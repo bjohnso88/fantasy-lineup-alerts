@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deliver, tick, schedule, status } from '../src/engine.js';
 import worker from '../src/index.js';
-import { fakeKV, fakeFetch, CONFIG, players } from './helpers.js';
+import { fakeKV, fakeFetch, CONFIG, players, SCOREBOARD } from './helpers.js';
 
 const at = (iso) => new Date(iso);
 
@@ -289,4 +289,35 @@ test('HTTP: an error or nothing due never includes "message" (so the Shortcut se
     console.log = orig;
     console.error = origErr;
   }
+});
+
+test('one fetch covers every current window: 3:05 and 3:25 go out together', async () => {
+  // Move JAX @ CHI to 3:05 CT; BUF @ NE stays at 3:25 CT.
+  const scoreboard = structuredClone(SCOREBOARD);
+  scoreboard.events.find((e) => e.id === '102').date = '2026-12-06T21:05Z';
+  const fetchFn = fakeFetch({
+    scoreboard,
+    playerData: players({
+      p3: { player_id: 'p3', first_name: 'Ned', last_name: 'Catcher', team: 'NE', position: 'WR', espn_id: 333, injury_status: 'Doubtful' },
+    }),
+  });
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  await deliver(env, at('2026-12-06T16:45Z'), fetchFn); // noon window (bye goes out there)
+  // 2:15 PM CT: both afternoon windows are current; one fetch sends both.
+  const r = await deliver(env, at('2026-12-06T20:15Z'), fetchFn);
+  assert.equal(
+    r.message,
+    [
+      '🤖 Automated alert:',
+      'Heads up for the 3:05 games:',
+      'Bo: Cal Wideout is out',
+      'Heads up for the 3:25 games:',
+      'Al: Ned Catcher is doubtful',
+    ].join('\n'),
+  );
+  const d = day(env);
+  assert.ok(d.delivered.includes('2026-12-06T21:05:00.000Z'));
+  assert.ok(d.delivered.includes('2026-12-06T21:25:00.000Z'));
+  // The 2:20 fetch (if there is one) has nothing left to send.
+  assert.equal((await deliver(env, at('2026-12-06T20:20Z'), fetchFn)).message, '');
 });

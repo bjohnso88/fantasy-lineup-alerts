@@ -225,7 +225,7 @@ Use the plain URL (without `latest`) for the timed automations.
 
 ### Suggested automation times
 
-These are 75 minutes before the usual kickoff times. Check `/schedule` each week for the exact times, especially for Saturday games, holidays, and international games.
+Any time in the 2 hours before kickoff works, and one run sends every game in that 2-hour stretch together. For example, a single run at about 2:10 PM Sunday covers both the 3:05 and 3:25 games, so you can skip the 1:50 one. The times below are 75 minutes before the usual kickoff times. Check `/schedule` each week for the exact times, especially for Saturday games, holidays, and international games.
 
 | Game | Kickoff (Central) | Automation time (Central) | Eastern | Pacific |
 | --- | --- | --- | --- | --- |

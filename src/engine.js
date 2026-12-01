@@ -212,11 +212,10 @@ function candidateDates(now, timeZone) {
 
 /**
  * What the phone gets. A window is current from T-120 until kickoff.
- * 1. If the cron already built a message for a current window, hand that out
- *    (no network needed, so a busy or failing upstream can't empty it).
- * 2. Otherwise build any current, unbuilt window right now (same logic as
- *    the cron), store it, and hand that out.
- * Unless `peek`, the handed-out window is marked delivered.
+ * Every current window with something to say goes into one text: the cron's
+ * stored build where there is one, otherwise built right now (same logic as
+ * the cron). If the network fails, whatever the cron stored still goes out.
+ * Unless `peek`, every window in the text is marked delivered.
  * With `latest` (a manual run) and nothing current, falls back to latestMessage.
  * Returns {message, window, source, ...} (source: 'cron' | 'alerts' | null).
  */
@@ -226,25 +225,29 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
   const days = {};
   for (const date of dates) days[date] = await readDay(env.ALERTS_KV, date);
 
+  // Every current, undelivered window with something to say, earliest first.
   const findStored = () => {
-    let pick = null;
+    const picks = [];
     for (const date of dates) {
       const day = days[date];
       for (const [id, b] of Object.entries(day.built)) {
         if (day.delivered.includes(id) || !b.message || !isCurrent(b.kickoff, now)) continue;
-        if (!pick || b.kickoff < pick.b.kickoff) pick = { date, id, b };
+        picks.push({ date, id, b });
       }
     }
-    return pick;
+    return picks.sort((x, y) => (x.b.kickoff < y.b.kickoff ? -1 : x.b.kickoff > y.b.kickoff ? 1 : 0));
   };
 
-  let pick = findStored();
+  let picks = findStored();
   let note;
-  if (!pick) {
-    // Nothing stored: build current windows that haven't been built yet.
+  // Build any current window the cron hasn't reached yet (same logic as the cron).
+  // If something is already stored, a failure here just means sending what's stored.
+  try {
     const ctx = await prepare(env, now, fetchFn);
-    if (ctx.paused) return { message: '', window: null, source: null, note: `Alerts are paused: ${ctx.paused}` };
-    const current = ctx.windows.filter((w) => isCurrent(w.id, now));
+    if (ctx.paused && !picks.length) {
+      return { message: '', window: null, source: null, note: `Alerts are paused: ${ctx.paused}` };
+    }
+    const current = ctx.paused ? [] : ctx.windows.filter((w) => isCurrent(w.id, now));
     const toBuild = current.filter((w) => {
       const day = days[w.localDate];
       return day && !day.delivered.includes(w.id) && !day.built[w.id];
@@ -255,30 +258,56 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
         const day = days[w.localDate];
         const r = await buildAndStore(ctx, w, day, 'alerts');
         day.built[w.id] = r.record;
-        if (r.message) break; // the earliest window with something to say wins
       }
-      pick = findStored();
+      picks = findStored();
     }
-    if (!pick) {
+    if (!picks.length) {
       note = current.length
         ? 'Current window has nothing new to send (or was already delivered).'
         : `No kickoff window in the next ${CURRENT_WINDOW_MINUTES} minutes.`;
     }
+  } catch (err) {
+    if (!picks.length) throw err;
+    console.error('on-demand build failed; sending what the cron stored', String(err));
   }
-  if (!pick && latest) return latestMessage(env, now, fetchFn, config, note);
-  if (!pick) return { message: '', window: null, source: null, note };
+  if (!picks.length && latest) return latestMessage(env, now, fetchFn, config, note);
+  if (!picks.length) return { message: '', window: null, source: null, note };
 
-  const out = { message: pick.b.message, window: pick.id, source: pick.b.builtBy || 'cron', builtAt: pick.b.builtAt };
+  // Several windows current at once (e.g. the 3:05 and 3:25 games): one text
+  // with the shared prefix line once, then each window's lines.
+  const message = combineMessages(picks.map((p) => p.b.message));
+  const out = {
+    message,
+    window: picks.map((p) => p.id).join(','),
+    source: [...new Set(picks.map((p) => p.b.builtBy || 'cron'))].join(','),
+    builtAt: picks[0].b.builtAt,
+  };
   if (peek) return { ...out, peek: true };
   const deliveredAt = now.toISOString();
-  await updateDay(env.ALERTS_KV, pick.date, (d) => {
-    if (!d.delivered.includes(pick.id)) d.delivered.push(pick.id);
-    d.deliveredAt[pick.id] = d.deliveredAt[pick.id] || deliveredAt;
-    d.sent = [...new Set([...d.sent, ...(pick.b.keys || [])])];
-    if (pick.b.allClear) d.allClearSent = true;
-    if (!d.built[pick.id]) d.built[pick.id] = pick.b;
-  });
+  for (const date of new Set(picks.map((p) => p.date))) {
+    await updateDay(env.ALERTS_KV, date, (d) => {
+      for (const p of picks.filter((x) => x.date === date)) {
+        if (!d.delivered.includes(p.id)) d.delivered.push(p.id);
+        d.deliveredAt[p.id] = d.deliveredAt[p.id] || deliveredAt;
+        d.sent = [...new Set([...d.sent, ...(p.b.keys || [])])];
+        if (p.b.allClear) d.allClearSent = true;
+        if (!d.built[p.id]) d.built[p.id] = p.b;
+      }
+    });
+  }
   return { ...out, deliveredAt };
+}
+
+// Join window messages that all start with the same prefix line ("🤖 Automated
+// alert:") so the prefix appears once.
+export function combineMessages(messages) {
+  if (messages.length <= 1) return messages[0] || '';
+  const prefix = messages[0].split('\n')[0];
+  const bodies = messages.map((m) => {
+    const lines = m.split('\n');
+    return lines[0] === prefix ? lines.slice(1).join('\n') : m;
+  });
+  return [prefix, ...bodies].join('\n');
 }
 
 // A manual run (`latest`) with no current window: what the bot would say
