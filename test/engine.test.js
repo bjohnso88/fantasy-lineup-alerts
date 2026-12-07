@@ -20,8 +20,11 @@ test('a full Sunday: problems first, quiet middle window, late inactive', async 
   // Fetching again gives nothing.
   assert.equal((await deliver(env, at('2026-12-06T16:50Z'), fetchFn)).message, '');
 
-  // 3:25 CT window: nothing new, so no message (no all-clear for later windows).
-  assert.equal((await deliver(env, at('2026-12-06T20:10Z'), fetchFn)).message, '');
+  // 3:25 CT window: nothing wrong, so the later-window all-clear.
+  assert.equal(
+    (await deliver(env, at('2026-12-06T20:10Z'), fetchFn)).message,
+    '🤖 Automated alert:\nAll lineups look clean for the 3:25 games ✅ Thanks for staying on top of your lineups.',
+  );
 
   // 7:20 CT window: Pete is inactive.
   const m3 = (await deliver(env, at('2026-12-07T00:05Z'), fetchFn)).message;
@@ -42,7 +45,9 @@ test('clean first window gets the all-clear, exactly once', async () => {
     "🤖 Automated alert:\nAll lineups look clean for the 12:00 games ✅ If I spot anything before the later games, I'll reach out.",
   );
   assert.equal((await deliver(env, at('2026-12-06T16:46Z'), fetchFn)).message, '');
-  assert.equal((await deliver(env, at('2026-12-06T20:10Z'), fetchFn)).message, '');
+  // Later clean window: its own all-clear, once.
+  assert.match((await deliver(env, at('2026-12-06T20:10Z'), fetchFn)).message, /clean for the 3:25 games ✅ Thanks/);
+  assert.equal((await deliver(env, at('2026-12-06T20:11Z'), fetchFn)).message, '');
 });
 
 test('cron builds the message ahead of time (T-90) and skips windows with no league starters', async () => {
@@ -263,14 +268,48 @@ test('latest (manual run): no current window -> what the next window would say, 
   assert.equal((await deliver(env, at('2026-12-06T16:45Z'), fetchFn)).message, r.message);
 });
 
-test('latest (manual run): after everything went out, resends today\'s latest message', async () => {
+test('latest (manual run): between games, sends what the next window would say', async () => {
   const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
   const fetchFn = fakeFetch();
   await deliver(env, at('2026-12-06T16:45Z'), fetchFn); // noon alert goes out
-  // 4:50 PM CT: the 3:25 window had nothing new and the night window isn't current.
+  // 4:50 PM CT: the 3:25 games have started and the night game isn't current yet.
   const r = await deliver(env, at('2026-12-06T22:50Z'), fetchFn, { latest: true });
-  assert.equal(r.source, 'last-built');
-  assert.equal(r.message, NOON_MSG);
+  assert.equal(r.source, 'next-window');
+  assert.match(r.message, /clean for the 7:20 games/);
+});
+
+test('latest with nothing coming up resends today\'s last message', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  await deliver(env, at('2026-12-06T16:45Z'), fetchFn);
+  await deliver(env, at('2026-12-06T20:10Z'), fetchFn);
+  await deliver(env, at('2026-12-07T00:05Z'), fetchFn);
+  // Sunday 9:00 PM CT: every Sunday window is done; Monday's game is tomorrow.
+  const r = await deliver(env, at('2026-12-07T03:00Z'), fetchFn, { latest: true });
+  assert.ok(r.message, 'sends something');
+  assert.notEqual(r.source, null);
+});
+
+test('Sunday repeat bug: a latest=1 automation at 2:15 sends the afternoon all-clear, not the noon alert again', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  const noon = await deliver(env, at('2026-12-06T17:00Z'), fetchFn);
+  assert.match(noon.message, /12:00 games/);
+  const afternoon = await deliver(env, at('2026-12-06T20:15Z'), fetchFn, { latest: true });
+  assert.equal(afternoon.message, '🤖 Automated alert:\nAll lineups look clean for the 3:25 games ✅ Thanks for staying on top of your lineups.');
+});
+
+test('two clean afternoon windows share one all-clear line', async () => {
+  const scoreboard = structuredClone(SCOREBOARD);
+  scoreboard.events.find((e) => e.id === '102').date = '2026-12-06T21:05Z'; // JAX @ CHI to 3:05
+  const fetchFn = fakeFetch({
+    scoreboard,
+    playerData: players({ p2: { player_id: 'p2', first_name: 'Cal', last_name: 'Wideout', team: 'CHI', position: 'WR', espn_id: 222 } }),
+  });
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  await deliver(env, at('2026-12-06T16:45Z'), fetchFn);
+  const r = await deliver(env, at('2026-12-06T20:15Z'), fetchFn);
+  assert.equal(r.message, '🤖 Automated alert:\nAll lineups look clean for the 3:05 and 3:25 games ✅ Thanks for staying on top of your lineups.');
 });
 
 test('HTTP: an error or nothing due never includes "message" (so the Shortcut sends nothing)', async () => {

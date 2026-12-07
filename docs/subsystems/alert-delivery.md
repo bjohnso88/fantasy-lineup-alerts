@@ -46,6 +46,16 @@ How a kickoff window's message gets from "built" to "texted by the iPhone Shortc
    windows with built time and source, message text and delivered time. It needs one
    ESPN call for the schedule, and if that fails it falls back to what is stored.
 
+## What each window says
+
+`decideWindowMessage` (`src/alerts.js`) sends any **new** problems. Problems already sent today are not repeated. Otherwise a clean window gets an all-clear:
+
+- **First window of the day** (once): `allClearMessage` ("…If I spot anything before the later games, I'll reach out"), but only if later windows that day have league starters.
+- **Every later window**, and a day with a single game: `laterAllClearMessage` ("…Thanks for staying on top of your lineups.").
+- Several clean windows in one text share a single line ("…the 3:05 and 3:25 games…", `combinePicks` in `src/engine.js`).
+
+> ⚠️ Every window with league starters must produce a message. On Nov 30 and Dec 6, 2026, later windows returned nothing. That made a `latest=1` request fall back to re-sending the noon alert, and the group got it three times. If you make later windows quiet again, give `latest` a way to avoid re-sending something already delivered.
+
 ## Storage
 
 One KV record per local game day, `day:YYYY-MM-DD` (`readDay`/`updateDay`,

@@ -39,7 +39,7 @@ All lineups look clean for the 12:00 games ✅ If I spot anything before the lat
 - Games that kick off at the same time form a **window** (for example, Sunday 12:00, 3:05, 3:25, and the night game).
 - Every 15 minutes, a Cloudflare cron job checks whether a window is about 85 minutes away. If so, it builds the message, checking only the starters who play in that window.
 - **First window of each game day** (that has any league starters): you get the problem list, or the all-clear if everything is clean.
-- **Later windows**: you only get a message if there's a new problem. Windows with no league starters are skipped.
+- **Later windows**: you get any new problems, or a short all-clear ("All lineups look clean for the 3:25 games ✅ Thanks for staying on top of your lineups."). Windows with no league starters are skipped. When the only game of the day is Thursday or Monday night, its all-clear uses the shorter "thanks" wording too.
 - Each problem is sent once per day, so the same issue won't be repeated.
 - **Fantasy playoffs:** only teams still playing for the title get checked. Teams that are eliminated, or only playing for 3rd or 5th place, are left out.
 - **Season over:** alerts stop on their own once your league's championship is done, when the NFL regular season ends, or before your draft. `/schedule` shows `"paused"` with the reason.
@@ -104,7 +104,8 @@ Open `config.json` in any text editor and fill it in:
 | `timezone` | Your timezone, like `America/Chicago`, `America/New_York`, `America/Denver`, or `America/Los_Angeles` |
 | `messagePrefix` | The first line of every message. Default: `🤖 Automated alert:` |
 | `problemIntro` | The line above the problem list. `{time}` becomes the kickoff time. |
-| `allClearMessage` | The all-clear text. `{time}` becomes the kickoff time. |
+| `allClearMessage` | The all-clear for the first window of the day. `{time}` becomes the kickoff time. |
+| `laterAllClearMessage` | The all-clear for later windows, and for a day with only one game. `{time}` becomes the kickoff time (or "3:05 and 3:25" when one text covers both). |
 | `showAmPm` | `true` shows "12:00 PM" in messages instead of "12:00" |
 | `flagStatuses` | Which injury designations count as a problem. Add `"Questionable"` if you want those too. |
 | `buildLeadMinutes` / `fetchLeadMinutes` | When the message is built (85) and when your phone fetches it (75), in minutes before kickoff |

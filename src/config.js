@@ -10,6 +10,9 @@ export const DEFAULTS = Object.freeze({
   problemIntro: 'Heads up for the {time} games:',
   allClearMessage:
     "All lineups look clean for the {time} games ✅ If I spot anything before the later games, I'll reach out.",
+  // Used for every later window of the day, and for the first window when no
+  // later window that day has league starters (Thursday, Monday).
+  laterAllClearMessage: 'All lineups look clean for the {time} games ✅ Thanks for staying on top of your lineups.',
   showAmPm: false,
   buildLeadMinutes: 85,
   fetchLeadMinutes: 75,
