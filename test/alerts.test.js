@@ -92,11 +92,17 @@ test('blank prefix falls back to the default', () => {
   assert.equal(normalizeConfig({ leagueId: '1', messagePrefix: '  ' }).messagePrefix, '🤖 Automated alert:');
 });
 
-test('decide: all-clear only for the first window, only once', () => {
+test('decide: first window gets the all-clear once; later clean windows get the thanks all-clear', () => {
   const args = { problems: [], sentKeys: new Set(), timeLabel: '12:00', config };
-  assert.equal(decideWindowMessage({ ...args, isFirstOfDay: true, allClearSent: false }).allClear, true);
+  const first = decideWindowMessage({ ...args, isFirstOfDay: true, allClearSent: false });
+  assert.equal(first.allClear, true);
+  assert.match(first.message, /before the later games/);
   assert.equal(decideWindowMessage({ ...args, isFirstOfDay: true, allClearSent: true }).message, '');
-  assert.equal(decideWindowMessage({ ...args, isFirstOfDay: false, allClearSent: false }).message, '');
+  const later = decideWindowMessage({ ...args, timeLabel: '3:25', isFirstOfDay: false, allClearSent: true });
+  assert.equal(later.message, '🤖 Automated alert:\nAll lineups look clean for the 3:25 games ✅ Thanks for staying on top of your lineups.');
+  // Only game of the day (Thursday, Monday): no "later games" promise.
+  const only = decideWindowMessage({ ...args, timeLabel: '7:15', isFirstOfDay: true, allClearSent: false, hasLaterWindows: false });
+  assert.equal(only.message, '🤖 Automated alert:\nAll lineups look clean for the 7:15 games ✅ Thanks for staying on top of your lineups.');
 });
 
 test('decide: later windows send only new problems', () => {

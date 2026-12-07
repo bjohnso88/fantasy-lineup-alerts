@@ -86,10 +86,10 @@ function fill(template, vars) {
   return template.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 }
 
-export function composeMessage({ problems, timeLabel, config, allClear = false }) {
+export function composeMessage({ problems, timeLabel, config, allClear = false, template }) {
   const lines = [config.messagePrefix.trim()];
   if (allClear) {
-    lines.push(fill(config.allClearMessage, { time: timeLabel }));
+    lines.push(fill(template || config.allClearMessage, { time: timeLabel }));
   } else {
     lines.push(fill(config.problemIntro, { time: timeLabel }));
     for (const p of problems) lines.push(problemLine(p));
@@ -100,17 +100,21 @@ export function composeMessage({ problems, timeLabel, config, allClear = false }
 /**
  * Decide what (if anything) to send for one window.
  * - Problems not already sent today: send them.
- * - Otherwise, the first window of the day with league starters gets an
- *   all-clear if it's clean and today's all-clear hasn't gone out.
- * - Otherwise: nothing.
+ * - Otherwise, a clean window gets an all-clear:
+ *   - the first window of the day (once): "If I spot anything before the later
+ *     games, I'll reach out" when later windows have league starters, otherwise
+ *     the plain "thanks" version;
+ *   - every later window: the "thanks" version (config.laterAllClearMessage).
+ * - Otherwise (only already-sent problems left): nothing.
  */
-export function decideWindowMessage({ problems, isFirstOfDay, sentKeys, allClearSent, timeLabel, config }) {
+export function decideWindowMessage({ problems, isFirstOfDay, sentKeys, allClearSent, timeLabel, config, hasLaterWindows = true }) {
   const fresh = problems.filter((p) => !sentKeys.has(problemKey(p)));
   if (fresh.length) {
     return { message: composeMessage({ problems: fresh, timeLabel, config }), keys: fresh.map(problemKey), allClear: false };
   }
-  if (isFirstOfDay && problems.length === 0 && !allClearSent) {
-    return { message: composeMessage({ problems: [], timeLabel, config, allClear: true }), keys: [], allClear: true };
+  if (problems.length === 0 && (!isFirstOfDay || !allClearSent)) {
+    const template = isFirstOfDay && hasLaterWindows ? config.allClearMessage : config.laterAllClearMessage;
+    return { message: composeMessage({ problems: [], timeLabel, config, allClear: true, template }), keys: [], allClear: true };
   }
   return { message: '', keys: [], allClear: false };
 }

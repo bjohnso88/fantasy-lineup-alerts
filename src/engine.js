@@ -5,7 +5,7 @@ import { getProvider } from './providers/index.js';
 import { makeHttp } from './http.js';
 import { fetchWeek, fetchInactives } from './nfl.js';
 import { buildWindows, windowHasStarters, firstWindowWithStarters } from './windows.js';
-import { findProblems, decideWindowMessage } from './alerts.js';
+import { findProblems, decideWindowMessage, composeMessage } from './alerts.js';
 import { refreshPlayers } from './players.js';
 import { localDate, formatTime, formatDay, formatClock, minutesBetween } from './time.js';
 
@@ -124,6 +124,10 @@ async function evaluateWindow(ctx, w, day) {
   if (!windowHasStarters(w, starterTeams)) return { skipped: 'no league starters in this window', message: '' };
   const first = firstWindowWithStarters(ctx.windows, w.localDate, starterTeams);
   const isFirstOfDay = first?.id === w.id;
+  const hasLaterWindows = ctx.windows.some(
+    (x) => x.localDate === w.localDate && x.kickoff > w.kickoff && windowHasStarters(x, starterTeams),
+  );
+  const timeLabel = formatTime(w.kickoff, ctx.config.timezone, ctx.config.showAmPm);
   const mins = minutesBetween(ctx.now, w.kickoff);
   const inactiveInfo =
     mins <= INACTIVES_MINUTES
@@ -144,11 +148,13 @@ async function evaluateWindow(ctx, w, day) {
     isFirstOfDay,
     sentKeys: new Set(day.sent),
     allClearSent: day.allClearSent,
-    timeLabel: formatTime(w.kickoff, ctx.config.timezone, ctx.config.showAmPm),
+    timeLabel,
     config: ctx.config,
+    hasLaterWindows,
   });
   return {
     ...decision,
+    timeLabel,
     isFirstOfDay,
     problems,
     inactives: {
@@ -167,6 +173,7 @@ async function buildAndStore(ctx, w, day, builtBy) {
     message: r.message,
     keys: r.keys || [],
     allClear: !!r.allClear,
+    timeLabel: r.timeLabel || null,
     kickoff: w.id,
     builtAt: ctx.now.toISOString(),
     builtBy,
@@ -275,7 +282,7 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
 
   // Several windows current at once (e.g. the 3:05 and 3:25 games): one text
   // with the shared prefix line once, then each window's lines.
-  const message = combineMessages(picks.map((p) => p.b.message));
+  const message = combinePicks(picks, config);
   const out = {
     message,
     window: picks.map((p) => p.id).join(','),
@@ -296,6 +303,21 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
     });
   }
   return { ...out, deliveredAt };
+}
+
+// Problem windows keep their own lines; clean windows share one all-clear line
+// ("All lineups look clean for the 3:05 and 3:25 games ✅ ...").
+function combinePicks(picks, config) {
+  if (picks.length === 1) return picks[0].b.message;
+  const clean = picks.filter((p) => p.b.allClear && p.b.timeLabel);
+  const messages = picks.filter((p) => !clean.includes(p)).map((p) => p.b.message);
+  if (clean.length === 1) messages.push(clean[0].b.message);
+  if (clean.length > 1) {
+    const times = clean.map((p) => p.b.timeLabel);
+    const timeLabel = times.length === 2 ? times.join(' and ') : `${times.slice(0, -1).join(', ')}, and ${times.at(-1)}`;
+    messages.push(composeMessage({ problems: [], timeLabel, config, allClear: true, template: config.laterAllClearMessage }));
+  }
+  return combineMessages(messages);
 }
 
 // Join window messages that all start with the same prefix line ("🤖 Automated
