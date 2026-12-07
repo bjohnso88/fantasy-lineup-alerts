@@ -360,3 +360,42 @@ test('one fetch covers every current window: 3:05 and 3:25 go out together', asy
   // The 2:20 fetch (if there is one) has nothing left to send.
   assert.equal((await deliver(env, at('2026-12-06T20:20Z'), fetchFn)).message, '');
 });
+
+test('reminder ~30 min before kickoff lists every problem still not fixed', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  const first = await deliver(env, at('2026-12-06T16:45Z'), fetchFn); // T-75
+  assert.match(first.message, /Heads up for the 12:00 games/);
+  // A doubled automation a few minutes later: nothing.
+  assert.equal((await deliver(env, at('2026-12-06T16:50Z'), fetchFn)).message, '');
+  // T-30: nothing was fixed, so the reminder repeats it all.
+  const r = await deliver(env, at('2026-12-06T17:30Z'), fetchFn);
+  assert.equal(
+    r.message,
+    ['🤖 Automated alert:', 'Reminder for the 12:00 games:', 'Bo: Cal Wideout is out', 'Bo: Ivy Colt is on bye'].join('\n'),
+  );
+  assert.equal(r.source, 'reminder');
+  // Only one reminder per window.
+  assert.equal((await deliver(env, at('2026-12-06T17:40Z'), fetchFn)).message, '');
+  const s = await status(env, at('2026-12-06T17:41Z'), fetchFn);
+  assert.equal(s.windows[0].reminderDelivered, '11:30:00 AM');
+});
+
+test('reminder picks up a problem that appeared after the first text (late inactive)', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  // Night game: first text at T-80 is clean for PIT/HOU...
+  await deliver(env, at('2026-12-07T00:00Z'), fakeFetch());
+  // ...then Pete (PIT) is ruled inactive before the T-30 run.
+  const r = await deliver(env, at('2026-12-07T00:50Z'), fakeFetch({ inactives: { 23: [999] } }));
+  assert.equal(r.message, '🤖 Automated alert:\nReminder for the 7:20 games:\nAl: Pete Quarterback is inactive');
+});
+
+test('no reminder when everything is fixed or clean', async () => {
+  const env = { ALERTS_KV: fakeKV({ config: CONFIG }) };
+  const fetchFn = fakeFetch();
+  await deliver(env, at('2026-12-06T20:10Z'), fetchFn); // 3:25 window
+  const r = await deliver(env, at('2026-12-06T20:55Z'), fetchFn);
+  assert.equal(r.message, '');
+  const plain = await worker.fetch(new Request('https://x/alerts?key=k'), { ALERTS_KV: env.ALERTS_KV, ALERTS_KEY: 'k' });
+  assert.equal('message' in (await plain.json()), false);
+});

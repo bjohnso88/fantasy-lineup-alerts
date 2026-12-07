@@ -5,7 +5,7 @@ import { getProvider } from './providers/index.js';
 import { makeHttp } from './http.js';
 import { fetchWeek, fetchInactives } from './nfl.js';
 import { buildWindows, windowHasStarters, firstWindowWithStarters } from './windows.js';
-import { findProblems, decideWindowMessage, composeMessage } from './alerts.js';
+import { findProblems, decideWindowMessage, composeMessage, problemKey } from './alerts.js';
 import { refreshPlayers } from './players.js';
 import { localDate, formatTime, formatDay, formatClock, minutesBetween } from './time.js';
 
@@ -15,15 +15,19 @@ const DAY_TTL_SECONDS = 4 * 24 * 3600;
 // /alerts treats a window as "current" from this many minutes before kickoff
 // until kickoff, so a slightly early or late phone fetch still gets its message.
 export const CURRENT_WINDOW_MINUTES = 120;
+// A reminder (every problem still not fixed) goes out only on a fetch at least
+// this long after the window's first text, so a doubled automation can't trigger it.
+export const REMINDER_GAP_MINUTES = 20;
 
 // ---------- KV helpers ----------
 
 // day:<YYYY-MM-DD> holds, per kickoff window id:
 //   built[id]       = {message, keys, allClear, kickoff, builtAt, builtBy, skipped}
 //   deliveredAt[id] = ISO time /alerts handed the message out
+//   reminders[id]   = {message, builtAt, deliveredAt} for the second, pre-kickoff run
 // plus `delivered` (window ids), `sent` (problem keys) and `allClearSent` for de-duping.
 function emptyDay() {
-  return { sent: [], delivered: [], deliveredAt: {}, allClearSent: false, built: {} };
+  return { sent: [], delivered: [], deliveredAt: {}, allClearSent: false, built: {}, reminders: {} };
 }
 
 export async function readDay(kv, date) {
@@ -259,8 +263,21 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
       const day = days[w.localDate];
       return day && !day.delivered.includes(w.id) && !day.built[w.id];
     });
+    // Windows whose first text went out a while ago: a reminder of every
+    // problem still not fixed (new ones like late inactives included).
+    const toRemind = current.filter((w) => {
+      const day = days[w.localDate];
+      const sentAt = day?.deliveredAt[w.id];
+      return (
+        day &&
+        day.delivered.includes(w.id) &&
+        sentAt &&
+        minutesBetween(new Date(sentAt), now) >= REMINDER_GAP_MINUTES &&
+        !day.reminders[w.id]?.deliveredAt
+      );
+    });
+    if (toBuild.length || toRemind.length) await refresh(ctx, [...toBuild, ...toRemind]);
     if (toBuild.length) {
-      await refresh(ctx, toBuild);
       for (const w of toBuild) {
         const day = days[w.localDate];
         const r = await buildAndStore(ctx, w, day, 'alerts');
@@ -268,6 +285,23 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
       }
       picks = findStored();
     }
+    for (const w of toRemind) {
+      const r = await evaluateWindow(ctx, w, days[w.localDate]);
+      if (!r.problems?.length) continue;
+      const message = composeMessage({
+        problems: r.problems,
+        timeLabel: r.timeLabel,
+        config: ctx.config,
+        intro: ctx.config.reminderIntro,
+      });
+      picks.push({
+        date: w.localDate,
+        id: w.id,
+        reminder: true,
+        b: { message, keys: r.problems.map(problemKey), kickoff: w.id, builtAt: now.toISOString(), builtBy: 'reminder' },
+      });
+    }
+    picks.sort((x, y) => (x.b.kickoff < y.b.kickoff ? -1 : x.b.kickoff > y.b.kickoff ? 1 : 0));
     if (!picks.length) {
       note = current.length
         ? 'Current window has nothing new to send (or was already delivered).'
@@ -294,6 +328,10 @@ export async function deliver(env, now = new Date(), fetchFn = fetch, { peek = f
   for (const date of new Set(picks.map((p) => p.date))) {
     await updateDay(env.ALERTS_KV, date, (d) => {
       for (const p of picks.filter((x) => x.date === date)) {
+        if (p.reminder) {
+          d.reminders[p.id] = { message: p.b.message, builtAt: p.b.builtAt, deliveredAt };
+          continue;
+        }
         if (!d.delivered.includes(p.id)) d.delivered.push(p.id);
         d.deliveredAt[p.id] = d.deliveredAt[p.id] || deliveredAt;
         d.sent = [...new Set([...d.sent, ...(p.b.keys || [])])];
@@ -400,6 +438,8 @@ export async function status(env, now = new Date(), fetchFn = fetch) {
         skipped: b?.skipped || undefined,
         inactives: b?.inactives ? inactivesSummary(b.inactives) : undefined,
         delivered: deliveredAt ? clock(deliveredAt) : day.delivered.includes(id) ? 'yes (time not recorded)' : null,
+        reminder: day.reminders[id] ? day.reminders[id].message : undefined,
+        reminderDelivered: day.reminders[id] ? clock(day.reminders[id].deliveredAt) : undefined,
       };
     }),
   };

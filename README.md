@@ -228,15 +228,16 @@ Use the plain URL (without `latest`) for the timed automations.
 
 Any time in the 2 hours before kickoff works, and one run sends every game in that 2-hour stretch together. For example, a single run at about 2:10 PM Sunday covers both the 3:05 and 3:25 games, so you can skip the 1:50 one. The times below are 75 minutes before the usual kickoff times. Check `/schedule` each week for the exact times, especially for Saturday games, holidays, and international games.
 
-| Game | Kickoff (Central) | Automation time (Central) | Eastern | Pacific |
-| --- | --- | --- | --- | --- |
-| Thursday night | 7:15 PM | **6:00 PM** Thu | 7:00 PM | 4:00 PM |
-| Sunday early | 12:00 PM | **10:45 AM** Sun | 11:45 AM | 8:45 AM |
-| Sunday late | 3:05 PM | **1:50 PM** Sun | 2:50 PM | 11:50 AM |
-| Sunday late | 3:25 PM | **2:10 PM** Sun | 3:10 PM | 12:10 PM |
-| Sunday night | 7:20 PM | **6:05 PM** Sun | 7:05 PM | 4:05 PM |
-| Monday night | 7:15 PM | **6:00 PM** Mon | 7:00 PM | 4:00 PM |
-| International (London) | 8:30 AM | **7:15 AM** Sun | 8:15 AM | 5:15 AM |
+| Game | Kickoff (Central) | First run (Central) | Reminder run (Central) |
+| --- | --- | --- | --- |
+| Thursday night | 7:15 PM | **6:00 PM** Thu | **6:45 PM** Thu |
+| Sunday early | 12:00 PM | **10:45 AM** Sun | **11:30 AM** Sun |
+| Sunday late (3:05 and 3:25) | 3:05 / 3:25 PM | **2:10 PM** Sun | **2:35 PM** Sun |
+| Sunday night | 7:20 PM | **6:05 PM** Sun | **6:50 PM** Sun |
+| Monday night | 7:15 PM | **6:00 PM** Mon | **6:45 PM** Mon |
+| International (London) | 8:30 AM | **7:15 AM** Sun | **8:00 AM** Sun |
+
+**Reminder run:** about 30 minutes before kickoff, the same automation sends a **reminder** listing every problem that still isn't fixed, including anything new since the first text, like a game-day inactive. If everything is fixed, it sends nothing. There is one reminder per game window, and only when the first text went out at least 20 minutes earlier. If the first run didn't fire, the reminder run sends the first text instead.
 
 Extra automations don't hurt: if nothing is due, the reply is empty and no text goes out. Your phone needs to be on and connected at those times.
 

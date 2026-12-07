@@ -86,12 +86,12 @@ function fill(template, vars) {
   return template.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 }
 
-export function composeMessage({ problems, timeLabel, config, allClear = false, template }) {
+export function composeMessage({ problems, timeLabel, config, allClear = false, template, intro }) {
   const lines = [config.messagePrefix.trim()];
   if (allClear) {
     lines.push(fill(template || config.allClearMessage, { time: timeLabel }));
   } else {
-    lines.push(fill(config.problemIntro, { time: timeLabel }));
+    lines.push(fill(intro || config.problemIntro, { time: timeLabel }));
     for (const p of problems) lines.push(problemLine(p));
   }
   return sanitize(lines.join('\n'));

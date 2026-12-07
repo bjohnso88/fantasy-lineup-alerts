@@ -8,6 +8,8 @@ export const DEFAULTS = Object.freeze({
   timezone: 'America/Chicago',
   messagePrefix: '🤖 Automated alert:',
   problemIntro: 'Heads up for the {time} games:',
+  // The second run ~30 min before kickoff: every problem still not fixed.
+  reminderIntro: 'Reminder for the {time} games:',
   allClearMessage:
     "All lineups look clean for the {time} games ✅ If I spot anything before the later games, I'll reach out.",
   // Used for every later window of the day, and for the first window when no
