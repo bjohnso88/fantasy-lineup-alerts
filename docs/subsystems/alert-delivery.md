@@ -56,6 +56,12 @@ How a kickoff window's message gets from "built" to "texted by the iPhone Shortc
 
 > ⚠️ Every window with league starters must produce a message. On Nov 30 and Dec 6, 2026, later windows returned nothing. That made a `latest=1` request fall back to re-sending the noon alert, and the group got it three times. If you make later windows quiet again, give `latest` a way to avoid re-sending something already delivered.
 
+## Reminder run
+
+A fetch at least `REMINDER_GAP_MINUTES` (20) after a window's first text, while the window is still current, gets a **reminder**. It lists every problem still not fixed for that window: unfixed problems already sent, plus new ones such as a late inactive, built fresh at fetch time (`deliver`, `src/engine.js`). It uses `config.reminderIntro` ("Reminder for the {time} games:"). If nothing is wrong, nothing is sent. There is one reminder per window, stored in `day.reminders[id]` and shown in `/alerts/status`.
+
+> ⚠️ Keep the 20-minute gap. Bix's phone has had duplicate automations at the same minute. Without the gap, the second one would send a reminder seconds after the first text.
+
 ## Storage
 
 One KV record per local game day, `day:YYYY-MM-DD` (`readDay`/`updateDay`,
